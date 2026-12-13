@@ -14,6 +14,7 @@ import 'profile.dart';
 import 'quick_add.dart';
 import 'stats.dart';
 import 'today.dart';
+import 'updates.dart';
 
 class PandaApp extends StatefulWidget {
   const PandaApp({super.key, required this.state});
@@ -24,6 +25,7 @@ class PandaApp extends StatefulWidget {
 
 class _PandaAppState extends State<PandaApp> with WidgetsBindingObserver {
   AppState get data => widget.state;
+  final updates = AndroidUpdates();
   Timer? alarm;
   final themes = <(PandaPalette, Brightness), ThemeData>{};
   ThemeData theme(Brightness brightness) {
@@ -147,7 +149,7 @@ class _PandaAppState extends State<PandaApp> with WidgetsBindingObserver {
                 ),
               ),
             )
-          : _Shell(data),
+          : _Shell(data, updates),
     ),
   );
 }
@@ -160,7 +162,8 @@ const _tabs = [
 ];
 
 class _Shell extends StatelessWidget {
-  const _Shell(this.data);
+  const _Shell(this.data, this.updates);
+  final AndroidUpdates updates;
   final AppState data;
   @override
   Widget build(BuildContext context) {
@@ -202,7 +205,10 @@ class _Shell extends StatelessWidget {
                       child: switch (tab) {
                         AppTab.focus => FocusPage(state: data),
                         AppTab.stats => StatsPage(state: data),
-                        AppTab.profile => ProfilePage(state: data),
+                        AppTab.profile => ProfilePage(
+                          state: data,
+                          updates: updates,
+                        ),
                         _ => TodayPage(
                           state: data,
                           key: PageStorageKey(dateKeyLocal(DateTime.now())),

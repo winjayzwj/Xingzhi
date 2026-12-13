@@ -5,7 +5,7 @@
 | 你要做的事 | 从这里开始 |
 | --- | --- |
 | 给小习惯发布新版 | [准备安装包](#build) → [上传或导入](#upload) → [发布与验证](#verify) |
-| 同步小习惯的 GitHub 备用下载 | [正式包命名、发布与核对](#github-backup) → [同步撤回](#rollback) |
+| 在 GitHub 发布小习惯正式版 | [正式包命名、发布与核对](#github-backup) → [同步撤回](#rollback) |
 | 把另一个 App 放进后台 | [添加应用](#app) → [接入更新接口](#client) |
 | 替换正在分发的版本 | [撤回、恢复与修复](#rollback) |
 | 更新或重建管理后台 | [部署到 Cloudflare](#cloudflare) |
@@ -30,7 +30,7 @@
 <a id="build"></a>
 ## 2. 准备 Android 安装包
 
-先看「版本记录」里最大的构建号，包括草稿和归档。准备让已安装的设备收到更新时，使用更大的构建号。小习惯 1.0.1 的构建号是 2，下面以 **1.0.2、构建号 3** 为示例，执行前确认没有被占用。
+先查看「版本记录」和 GitHub 的构建号，包括草稿和归档。新构建号应大于两个渠道的历史最大值。下面以 **1.0.3、构建号 4** 为示例，执行前确认没有被占用。
 
 > 当前项目的 [Android 构建配置](../android/app/build.gradle.kts) 仍引用调试签名。以下命令生成内部测试包。公开分发前应配置并妥善备份正式签名，先评估已安装用户的签名迁移。更换签名可能导致覆盖安装失败。参考 [Android 应用签名](https://developer.android.com/studio/publish/app-signing)。
 
@@ -38,7 +38,7 @@
 
 ```sh
 flutter pub get
-flutter build apk --release --target-platform android-arm64 --build-name=1.0.2 --build-number=3
+flutter build apk --release --target-platform android-arm64 --build-name=1.0.3 --build-number=4
 apk=build/app/outputs/flutter-apk/app-release.apk
 ```
 
@@ -63,7 +63,7 @@ shasum -a 256 "$apk"
 
 ### 本地 APK
 
-1. 点「新建版本」，填版本号、构建号、更新说明。版本号使用三段数字，如 `1.0.2`，最长 32 个字符。构建号为 1–2100000000 的整数。同一应用内不能重复。更新说明必填，最多 2000 字。
+1. 点「新建版本」，填版本号、构建号、更新说明。版本号使用三段数字，如 `1.0.3`，最长 32 个字符。构建号为 1–2100000000 的整数。同一应用内不能重复。更新说明必填，最多 2000 字。
 2. 点「选择 APK 文件 → 保存并上传」。单个 APK 最大 64 MiB，包名、版本号、构建号必须与表单和应用配置一致。请上传可独立安装的 APK。
 3. 也可以先点「保存草稿」，稍后在该行点「上传 → 选择 APK 文件 → 上传安装包」。如果传输中断，先刷新查找已有草稿，避免重复创建相同构建号。
 
@@ -75,16 +75,16 @@ shasum -a 256 "$apk"
 4. 检查从仓库带入的更新说明。**私有仓库导入的安装包和说明一旦发布也会公开**。如果草稿填错，点「详情 → 删除草稿」，确认后重新创建。已上传的文件无法原地覆盖。
 
 <a id="github-backup"></a>
-### 小习惯的 GitHub 备用下载
+### 在 GitHub 发布小习惯正式版
 
-**仅发布已经批准公开、使用正式签名的 APK。** 第 2 节默认生成的调试签名包仅供内部验证。发布符合下表规则的 GitHub Release 后，处于备用模式的手机就可能看到它，即使后台仍是草稿。
+**仅发布已经批准公开、使用正式签名的 APK。** 第 2 节默认生成的调试签名包仅供内部验证。即使后台仍是草稿，发布符合下表规则的 GitHub Release 后，1.0.3 及以上客户端就可能看到更新。要同时覆盖仍优先查 Cloudflare 的 1.0.2，请在两个渠道都发布同一个构建。
 
-小习惯 Android 1.0.2 起只从公开仓库 [winjayzwj/Xingzhi](https://github.com/winjayzwj/Xingzhi/releases) 读取备用版本。在后台更换导入仓库不会改变手机里的备用地址。其他应用需要在各自客户端接入。
+小习惯 Android 客户端固定从公开仓库 [winjayzwj/Xingzhi](https://github.com/winjayzwj/Xingzhi/releases) 读取 GitHub 版本。在后台更换导入仓库不会改变手机里的查询地址。其他应用需要在各自客户端接入。
 
-| 以 1.0.2、构建号 3 为例 | 要求 |
+| 以 1.0.3、构建号 4 为例 | 要求 |
 | --- | --- |
-| 标签 `android-v1.0.2-3` | 将版本号和构建号换成 APK 清单中的值 |
-| 附件 `SmallHabits-1.0.2-3-arm64.apk` | 文件名区分大小写，单个文件不超过 64 MiB |
+| 标签 `android-v1.0.3-4` | 将版本号和构建号换成 APK 清单中的值 |
+| 附件 `SmallHabits-1.0.3-4-arm64.apk` | 文件名区分大小写，单个文件不超过 64 MiB |
 | 发布状态 | 正式公开 Release。草稿、预发布和仅有标签均不参与 |
 
 1. 在 GitHub 的 Releases 页面创建版本，选定对应提交和标签，填写说明，上传已核对签名的 APK，确认允许公开后发布。不要将私有链接、令牌或签名密钥放进附件或说明。
@@ -93,7 +93,7 @@ shasum -a 256 "$apk"
 4. 在该条目的 `assets` 中确认附件的 `state` 为 `uploaded`，核对 `name`、字节数 `size` 和 `digest`。GitHub 必须提供 `sha256:` 加 64 位小写十六进制的文件摘要，去掉前缀后应与本地和后台「详情」相同。`browser_download_url` 必须是下列格式的 GitHub 官方直链。更换版本时同步替换两处数字。
 
 ```text
-https://github.com/winjayzwj/Xingzhi/releases/download/android-v1.0.2-3/SmallHabits-1.0.2-3-arm64.apk
+https://github.com/winjayzwj/Xingzhi/releases/download/android-v1.0.3-4/SmallHabits-1.0.3-4-arm64.apk
 ```
 
 用未登录的浏览器下载该附件，再对实际下载的文件执行 `shasum -a 256`。如果摘要不同、缺失或地址不符，暂停分发并核对附件。每次更新和[撤回](#rollback)都要分别检查两端。
@@ -132,10 +132,11 @@ if (!r) {
 JS
 ```
 
-4. 在已有更新功能、构建号较低的手机上点「我的 → 检查更新」，应显示新版本和说明。点「前往下载」才会打开浏览器。相同或更高构建号的手机应显示「暂无可用更新」。小习惯 1.0.0 没有这个入口。若 1.0.1 在当前网络连不上旧域名，首次也需手动覆盖安装 1.0.2 或更新版本。
+4. 使用小习惯 1.0.3（构建 4）或更新版本验收提示。测试机的构建号必须低于待测版本。例如要让构建 4 看到更新，需要有构建 5 或更高的合格版本。打开「我的」后，自动检查不会弹窗。发现新版时，「检查更新」右侧显示绿色图标。在同一会话内，两次前台自动检查至少间隔 15 分钟。刚发版时可随时点该行手动刷新。
+5. 手动检查后应显示新版说明。点「前往下载」才会打开浏览器。检查成功且没有更高构建号时应显示「暂无可用更新」，不应显示绿色图标。核对本机版本请打开「关于小习惯」。检查不需要登录。应用在本地比较构建号，不会向 GitHub 或 Cloudflare 发送管理员密钥、GitHub 令牌、习惯、打卡或备份。收到请求的服务可以看到来源 IP 地址等常规网络信息。
 
 <a id="client"></a>
-## 5. 其他 App 怎样接入更新接口
+## 5. 客户端接入与更新排查
 
 从所选应用右上角「更新接口」复制地址。原生客户端访问 `GET https://releases.winjayzwj.workers.dev/api/apps/{slug}/latest`，无需密钥。跨域 Web 页面可通过自己的后端转发查询，当前接口没有开放通用跨域读取。
 
@@ -149,18 +150,33 @@ JS
 
 Android 只接受本应用、同一可信域名下的 `/api/apps/{slug}/download/{id}`。文件含字节数 `size` 和十六进制 `sha256`，可用 HEAD 核对 Content-Length 和带双引号的 ETag。自行下载时应计算实际文件摘要。其他平台返回 HTTPS 外链，`size` 为 0，`sha256` 为 null，客户端应限制允许打开的站点。
 
-小习惯 Android 1.0.2 起依次查询 [Pages 只读入口](https://xingzhi-releases-winjayzwj.pages.dev/api/apps/xiaoxiguan/latest)（4 秒）、[Workers 旧接口](https://xiaoxiguan.winjayzwj.workers.dev/api/android/latest)（3 秒）和 [GitHub 备用列表](https://api.github.com/repos/winjayzwj/Xingzhi/releases?per_page=10)（5 秒）。只有当前入口超时、网络或 TLS 故障、服务端返回 5xx 时才尝试下一个。Pages 与 Workers 共享后台数据，任一正常返回空版本或不高于本机的构建号时即结束检查。重定向、4xx 或无效响应不会触发切换。
+### 小习惯各版本的查询顺序
 
-前两个入口都发生上述可重试的故障时，手机才查询 [GitHub 备用版本](#github-backup)。找不到符合规则的版本时会提示「更新服务暂不可用，GitHub 暂无可用版本」，此时无法确认手机是否已是最新。如果弹窗标明「GitHub 备用渠道」，点「前往下载」后手机会重新查询 GitHub 核对所选附件，再打开规范直链。Cloudflare 分发的 APK 仍通过 HEAD 校验长度和 ETag。
+| 手机上已安装的版本 | 查询方式 |
+| --- | --- |
+| 1.0.3（构建 4）及以后 | 打开「我的」静默检查，也可点「检查更新」。先查 GitHub，再按需查 Pages 和旧 Workers |
+| 1.0.2 | 手动检查。先查 Pages，网络或 5xx 故障才换旧 Workers。两个 Cloudflare 入口都发生这类故障才会查 GitHub，正常返回空版本或旧版时停止查询 |
+| 1.0.1 | 仅手动访问旧 Workers。如果该域名在当前网络超时，需要手动覆盖安装兼容签名的新版 |
+| 1.0.0 | 没有更新入口，需要手动覆盖安装一次新版 |
 
-排查「检查更新失败」时，在**同一部手机、同一网络**上用浏览器依次打开上述链接。前两个入口应返回含 `release` 的 JSON，GitHub 应返回数组。遇到限流或网络错误请稍后重试。电脑使用代理时，其结果可能与手机不同。若手机能读取版本但不能下载，检查是否已撤回、链接是否属于该应用，以及长度和摘要是否与版本一致。
+**从 1.0.3 起**，客户端按以下顺序选取更新。
+
+1. 查询 [GitHub 公开列表](https://api.github.com/repos/winjayzwj/Xingzhi/releases?per_page=10)（5 秒）。若[合格版本](#github-backup)的最高构建号高于本机，直接采用该版本。即使 Cloudflare 有更高构建号，也不会继续跨渠道比较。
+2. GitHub 列表为空、无合格新版、网络或 TLS 故障、超时，或收到 403、404、429、5xx 时，再查询 [Pages 只读入口](https://xingzhi-releases-winjayzwj.pages.dev/api/apps/xiaoxiguan/latest)（4 秒）。
+3. 仅当 Pages 超时、网络或 TLS 故障、返回 5xx 时，才尝试 [Workers 旧接口](https://xiaoxiguan.winjayzwj.workers.dev/api/android/latest)（3 秒）。这两个入口共用后台数据。Pages 返回空版本或不高于本机的构建号时结束检查。
+
+两个 Cloudflare 入口都无法连接时，如果 GitHub 有合格的正式版且构建号不高于本机，手动检查仍会显示「暂无可用更新」。如果 GitHub 没有合格的版本，则提示「GitHub 暂无可用版本，备用服务暂时无法连接」。两种情况均不会因静默检查弹窗。
+
+用户确认下载后，GitHub 版本会再次查询公开列表，核对附件后才打开规范直链。Cloudflare 分发的 APK 会通过 HEAD 校验长度和 ETag。
+
+排查时，在**同一部手机、同一网络**上用浏览器逐一打开上述链接。GitHub 应返回数组，两个 Cloudflare 入口应返回含 `release` 的 JSON。若看到 GitHub 版本与后台不同，请核对两个渠道的发布状态、标签、附件和构建号。若能读取版本却不能下载，请核对是否已撤回、下载域名和长度、摘要是否一致。电脑使用代理时，其结果可能与手机不同。
 
 迁移域名时同步修改 [Dart 查询与校验](../lib/android/updates.dart) 和 [Kotlin 下载地址](../android/app/src/main/kotlin/com/winjay/xingzhi/MainActivity.kt)，重新构建并给旧客户端留出过渡期。
 
 <a id="rollback"></a>
 ## 6. 撤回、恢复与修复
 
-**小习惯启用 GitHub 备用分发后，撤回后台不会下架 GitHub 附件。** 撤回问题版本时，先在 GitHub 停止公开对应 Release 或移除该 APK，再撤回后台版本。复查备用列表和原直链，确认问题构建不再可选且无法下载。若要完全暂停分发，还要排查仍能匹配的历史版本。若仓库限制修改已发布附件，应尽快发布更高构建号的修复版，并核实旧文件是否仍可公开下载。
+**撤回后台版本不会下架 GitHub 附件，撤回 GitHub 也不会停止后台分发。** 撤回问题版本时，先在 GitHub 停止公开对应 Release 或移除该 APK，再撤回后台版本。复查 GitHub 公开列表和原直链，确认问题构建不再可选且无法下载。若要完全暂停分发，还要排查仍能匹配的历史版本。若仓库限制修改已发布附件，应尽快发布更高构建号的修复版，并核实旧文件是否仍可公开下载。
 
 恢复旧版时，两端都要指向同一个安全版本。只在后台回退，GitHub 仍可能选中较高的问题构建。已安装较高构建号的设备不会自动降级，需用高于两个渠道历史最大构建号的修复包覆盖。
 
@@ -181,7 +197,7 @@ Android 只接受本应用、同一可信域名下的 `/api/apps/{slug}/download
 | --- | --- | --- |
 | `xiaoxiguan` | 管理页、接口、管理员会话和 APK 存储。SQLite Durable Object 绑定 `RELEASES`，类名 `ReleaseStore`，现有实例名 `android` | [主服务配置](wrangler.jsonc) |
 | `releases` | 通用入口。通过 `CENTER` Service Binding 转发到主服务，共用一套版本数据 | [入口配置](gateway/wrangler.jsonc) |
-| `xingzhi-releases-winjayzwj` | Android 首选只读入口，通过同名绑定 `CENTER` 连接主服务。只允许公开版本查询及下载，移除会话与令牌 | [Pages 配置](pages/wrangler.jsonc) |
+| `xingzhi-releases-winjayzwj` | Android 查询 Cloudflare 的首选入口，通过同名绑定 `CENTER` 连接主服务。只允许公开版本查询及下载，移除会话与令牌 | [Pages 配置](pages/wrangler.jsonc) |
 
 ### 7.1 核对账户，先做本地检查
 

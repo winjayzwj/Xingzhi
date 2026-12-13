@@ -1,6 +1,6 @@
 # 版本中心
 
-[部署与发版手册](DEPLOYMENT.md) · [GitHub 备用分发](DEPLOYMENT.md#github-backup) · [发版验收](DEPLOYMENT.md#verify) · [客户端接入](DEPLOYMENT.md#client) · [Cloudflare 部署](DEPLOYMENT.md#cloudflare)
+[部署与发版手册](DEPLOYMENT.md) · [GitHub 正式版分发](DEPLOYMENT.md#github-backup) · [发版验收](DEPLOYMENT.md#verify) · [客户端接入](DEPLOYMENT.md#client) · [Cloudflare 部署](DEPLOYMENT.md#cloudflare)
 
 [管理后台](https://releases.winjayzwj.workers.dev/) 使用独立管理员密钥登录。同一管理员管理全部应用。每个应用有自己的 GitHub 仓库、更新接口、构建号和线上版本。登录无需提供 Cloudflare 或 GitHub 凭据。
 
@@ -18,11 +18,13 @@
 - 列表最多展示 20 个非草稿 Release，可能包括预发布版本。Android 选择具体 APK 后，后台从清单读取包名和两个版本字段，核对附件大小及 GitHub 提供的 SHA-256，再保存为私有草稿。其他平台会预填 Release 页面地址和说明，保存前请核对公开链接与构建号。
 - 导入不会自动发布。发布前核对文件、更新说明和下载权限。私有仓库的说明也可能随发布公开，原仓库的访问限制不会自动应用到导入的 APK。
 
-## 小习惯的 GitHub 备用分发
+## 小习惯的 GitHub 正式版分发
 
-小习惯 Android 1.0.2 起先查询 Pages（4 秒），再尝试旧 Workers（3 秒）。仅当两者都因网络、超时、TLS 或 5xx 失败时，才查询 [winjayzwj/Xingzhi 最近 10 条 Release](https://api.github.com/repos/winjayzwj/Xingzhi/releases?per_page=10)（5 秒）。正常返回空版本会停止查询。GitHub 无合格版本时无法确认是否已是最新。后台更换仓库只影响导入，手机的备用仓库固定，其他应用需自行接入。
+小习惯 Android 1.0.3（构建 4）起，打开「我的」时静默检查更新，发现新版后在「检查更新」右侧显示绿色图标。同一会话内自动检查至少间隔 15 分钟，点击该行可随时手动刷新。客户端不发送管理员密钥、GitHub 令牌、习惯、打卡或备份。
 
-只对获准公开的正式签名包启用备用分发。将同一份 APK 发布到后台和 GitHub 正式 Release，标签如 `android-v1.0.2-3`，附件名如 `SmallHabits-1.0.2-3-arm64.apk`。手机会选择符合文件名、大小、官方直链及 SHA-256 摘要规则的最高构建号。更新或撤回时要同步处理两端，详见[发布与校验](DEPLOYMENT.md#github-backup)和[撤回与修复](DEPLOYMENT.md#rollback)。
+手机优先查询 [winjayzwj/Xingzhi 最近 10 条 Release](https://api.github.com/repos/winjayzwj/Xingzhi/releases?per_page=10)，采用合格正式版中构建号最高且高于本机的版本。若没有这样的版本，或 GitHub 请求遇到网络故障、限流，再查 Cloudflare Pages。Pages 仅在网络、超时、TLS 故障或 5xx 时改查旧 Workers。1.0.2 需手动查询，顺序仍为 Pages、旧 Workers、GitHub。后台更换仓库只影响导入，手机的 GitHub 仓库固定，其他应用需自行接入。
+
+仅分发获准公开并使用正式签名的 APK。两个渠道应使用同一份文件，例如标签 `android-v1.0.3-4`、附件名 `SmallHabits-1.0.3-4-arm64.apk`。GitHub 和后台分别控制发布与撤回，详情见[发布与校验](DEPLOYMENT.md#github-backup)和[撤回与修复](DEPLOYMENT.md#rollback)。
 
 ## 发布一次 Android 更新
 
@@ -31,7 +33,7 @@
 
 ```sh
 flutter pub get
-flutter build apk --release --target-platform android-arm64 --build-name=1.0.1 --build-number=2
+flutter build apk --release --target-platform android-arm64 --build-name=1.0.3 --build-number=4
 apk=build/app/outputs/flutter-apk/app-release.apk
 apksigner verify --print-certs "$apk"
 aapt dump badging "$apk" | grep '^package:'
@@ -46,7 +48,7 @@ shasum -a 256 "$apk"
 ## 接口与存储
 
 - 公开接口 `GET /api/apps/{slug}/latest` 只返回该应用当前发布的版本。小习惯的[通用地址](https://releases.winjayzwj.workers.dev/api/apps/xiaoxiguan/latest)和旧客户端读取同一份数据。Android 下载地址为 `/api/apps/{slug}/download/{id}`。其他平台的 `downloadUrl` 指向管理员填写的外部链接，`size` 为 0，`sha256` 为 null。
-- 小习惯从 1.0.2 起优先使用 [Pages 只读接口](https://xingzhi-releases-winjayzwj.pages.dev/api/apps/xiaoxiguan/latest)。它和 Workers 读取同一份版本数据，部署配置与验收见[操作手册](DEPLOYMENT.md#cloudflare)。
+- 小习惯查询 Cloudflare 时，从 1.0.2 起优先使用 [Pages 只读接口](https://xingzhi-releases-winjayzwj.pages.dev/api/apps/xiaoxiguan/latest)。它和 Workers 读取同一份版本数据，部署配置与验收见[操作手册](DEPLOYMENT.md#cloudflare)。
 - 为小习惯保留的 [GET /api/android/latest](https://xiaoxiguan.winjayzwj.workers.dev/api/android/latest) 在没有线上版本时返回 `{"release":null}`。有版本时返回版本号、构建号、更新说明、字节数、SHA-256、发布时间和同源下载链接。
 - 下载接口 `GET /api/android/download/{id}` 支持 HEAD 和单段 Range。客户端仅在用户确认后核对 HTTPS 主机、下载路径、长度和 ETag，再打开系统浏览器。不会请求后台安装权限。浏览器接手后的文件完整性与签名由安装流程负责。
 - 管理 API 只接受登录会话。写请求校验同源 Origin 和自定义请求头。会话最长 12 小时，退出后立即失效。发布或撤回时会核对操作开始时的线上版本 ID，拒绝过时请求。

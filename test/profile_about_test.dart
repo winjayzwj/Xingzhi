@@ -83,13 +83,14 @@ void main() {
       expect(find.text('开发者'), findsOneWidget);
       expect(find.text('曾文杰'), findsOneWidget);
       expect(find.textContaining('数据保存在本机'), findsOneWidget);
-      expect(updates.requests, 0);
+      expect(updates.requests, 1);
+      expect(find.byType(SnackBar), findsNothing);
       await tester.tap(find.text('知道了'));
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsNothing);
       await tester.tap(find.text('检查更新'));
       await tester.pumpAndSettle();
-      expect(updates.requests, 1);
+      expect(updates.requests, 2);
       expect(find.text('无法连接更新服务，请检查网络后重试'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });

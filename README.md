@@ -52,7 +52,9 @@ Android 沿用应用 ID `com.winjay.xingzhi`。下方命令生成适用于 ARM64
 
 ### 版本更新
 
-含更新入口的 Android 构建可在「我的 → 检查更新」手动查询最新版本。应用按 Android 构建号判断是否有更新，确认后才会交给浏览器下载。检查更新不上传本地习惯、打卡或备份。原有不带入口的客户端需要先手动安装一次新版。
+小习惯 Android 1.0.3（构建 4）起，打开「我的」会静默检查更新。有新版时，「检查更新」右侧显示绿色图标。自动检查不会弹窗，同一次使用期间两次自动检查至少间隔 15 分钟。随时可以点「检查更新」手动刷新，查看更新说明。确认「前往下载」后才打开浏览器。当前版本号在「关于小习惯」中查看。
+
+手机优先查询 [GitHub 正式版](https://github.com/winjayzwj/Xingzhi/releases)。没有比本机更新的合格安装包、网络故障或请求被限流时，再查询 Cloudflare 版本中心。构建号在手机本地比较，检查不上传习惯、打卡或备份。1.0.2 仍优先查 Cloudflare，需要手动点「检查更新」。没有更新入口或无法连接旧入口的用户可手动覆盖安装一次兼容签名的新版。
 
 [版本中心](https://releases.winjayzwj.workers.dev/) 独立部署在 Cloudflare。可为每个应用配置 GitHub 仓库、导入 Release 并单独发布或撤回。推送代码不会自动发布 APK。详见[版本中心部署与发版手册](updates/DEPLOYMENT.md)，包含添加应用、配置仓库、上传安装包、客户端接入及 Cloudflare 部署步骤。
 
@@ -64,7 +66,7 @@ Android 沿用应用 ID `com.winjay.xingzhi`。下方命令生成适用于 ARM64
 flutter pub get
 flutter analyze
 flutter test
-flutter build apk --release --target-platform android-arm64
+flutter build apk --release --target-platform android-arm64 --build-name=1.0.3 --build-number=4
 ```
 
 不具备移动端工具链时，可先运行 `flutter build bundle --debug` 检查 Dart 编译与资源打包。它生成 Flutter 资源包，不能直接安装到手机。

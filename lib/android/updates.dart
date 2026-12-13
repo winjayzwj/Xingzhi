@@ -17,12 +17,12 @@ typedef AndroidRelease = ({
 });
 
 enum UpdateSource {
-  pages('https://xingzhi-releases-winjayzwj.pages.dev/api/apps/xiaoxiguan', 4),
-  worker('https://xiaoxiguan.winjayzwj.workers.dev/api/android', 3),
   github(
     'https://api.github.com/repos/winjayzwj/Xingzhi/releases?per_page=10',
     5,
-  );
+  ),
+  pages('https://xingzhi-releases-winjayzwj.pages.dev/api/apps/xiaoxiguan', 4),
+  worker('https://xiaoxiguan.winjayzwj.workers.dev/api/android', 3);
 
   const UpdateSource(this.api, this.seconds);
   final String api;
@@ -34,7 +34,37 @@ class GitHubReleaseMissing implements Exception {
 }
 
 class AndroidUpdates {
-  const AndroidUpdates({this.createClient = HttpClient.new});
+  AndroidUpdates({this.createClient = HttpClient.new, this.now = DateTime.now});
+
+  final DateTime Function() now;
+  Future<AndroidRelease?>? _pending;
+  DateTime? _checkedAt;
+  AndroidRelease? _available;
+
+  AndroidRelease? get available => _available;
+
+  // Keep the last confirmed result across tab changes. A tap can join an
+  // automatic check, but never waits for the background refresh interval.
+  Future<AndroidRelease?> check(int installedCode, {bool manual = false}) {
+    if (_pending case final request?) return request;
+    final time = now();
+    final age = _checkedAt == null ? null : time.difference(_checkedAt!);
+    if (!manual &&
+        age != null &&
+        !age.isNegative &&
+        age < const Duration(minutes: 15)) {
+      return Future.value(_available);
+    }
+    _checkedAt = time;
+    return _pending = latest(installedCode)
+        .then((release) {
+          _available = release;
+          return release;
+        })
+        .whenComplete(() {
+          _pending = null;
+        });
+  }
 
   final HttpClient Function() createClient;
   static const _system = MethodChannel('xingzhi/system');
@@ -51,7 +81,13 @@ class AndroidUpdates {
     throw const FormatException('无法读取本机版本');
   }
 
-  // Only called on explicit user actions. Neither request carries local data.
+  static bool _unavailable(Object error) =>
+      error is SocketException ||
+      error is TimeoutException ||
+      error is TlsException ||
+      error is _Unavailable;
+
+  // Requests contain no user data or credentials.
   Future<T> _request<T>(
     Iterable<UpdateSource> sources,
     Future<T> Function(UpdateSource) send,
@@ -61,11 +97,7 @@ class AndroidUpdates {
         return await send(source);
       } catch (error) {
         // A withdrawal, a redirect or invalid metadata is a decision, not an outage.
-        if (source == sources.last ||
-            !(error is SocketException ||
-                error is TimeoutException ||
-                error is TlsException ||
-                error is _Unavailable)) {
+        if (source == sources.last || !_unavailable(error)) {
           rethrow;
         }
       }
@@ -91,7 +123,12 @@ class AndroidUpdates {
         request.headers.set('Accept', 'application/vnd.github+json');
       }
       final response = await request.close();
-      if (response.statusCode >= 500) throw _Unavailable(response.statusCode);
+      final status = response.statusCode;
+      if (status >= 500 ||
+          source == UpdateSource.github &&
+              const {403, 404, 429}.contains(status)) {
+        throw _Unavailable(status);
+      }
       if (response.statusCode != HttpStatus.ok) {
         throw HttpException('HTTP ${response.statusCode}');
       }
@@ -116,53 +153,76 @@ class AndroidUpdates {
     return jsonDecode(utf8.decode(bytes.takeBytes()));
   }
 
-  Future<AndroidRelease?> latest(int installedCode) =>
-      _request<AndroidRelease?>(UpdateSource.values, (source) async {
-        if (source == UpdateSource.github) {
-          final release = await _github();
-          return release.code > installedCode ? release : null;
-        }
-        final api = source.api;
-        final body = await _send(
-          source,
-          'GET',
-          '/latest',
-          (r) => _json(r, 32 * 1024),
-        );
-        if (body case {'release': null}) return null;
-        if (body case {
-          'release': {
-            'version': String version,
-            'versionCode': int code,
-            'notes': String notes,
-            'size': int size,
-            'sha256': String sha256,
-            'downloadUrl': String url,
-          },
-        }) {
-          final id = url.substring(url.lastIndexOf('/') + 1);
-          if (_uuid.hasMatch(id) &&
-              url == '$api/download/$id' &&
-              RegExp(r'^[0-9]+\.[0-9]+\.[0-9]+$').hasMatch(version) &&
-              code > 0 &&
-              code <= 2100000000 &&
-              size > 0 &&
-              size <= 64 * 1024 * 1024 &&
-              RegExp(r'^[a-f0-9]{64}$').hasMatch(sha256)) {
-            if (code <= installedCode) return null;
-            return (
-              source: source,
-              id: id,
-              version: version,
-              code: code,
-              notes: notes,
-              size: size,
-              sha256: sha256,
-            );
+  Future<AndroidRelease?> latest(int installedCode) async {
+    var missing = false;
+    var githubCurrent = false;
+    try {
+      final release = await _github();
+      if (release.code > installedCode) return release;
+      githubCurrent = true;
+    } on GitHubReleaseMissing {
+      missing = true;
+      if (_available?.source == UpdateSource.github) _available = null;
+    } catch (error) {
+      if (!_unavailable(error)) rethrow;
+    }
+
+    // The management console can publish independently of GitHub.
+    try {
+      return await _request<AndroidRelease?>(
+        const [UpdateSource.pages, UpdateSource.worker],
+        (source) async {
+          final api = source.api;
+          final body = await _send(
+            source,
+            'GET',
+            '/latest',
+            (r) => _json(r, 32 * 1024),
+          );
+          if (body case {'release': null}) return null;
+          if (body case {
+            'release': {
+              'version': String version,
+              'versionCode': int code,
+              'notes': String notes,
+              'size': int size,
+              'sha256': String sha256,
+              'downloadUrl': String url,
+            },
+          }) {
+            final id = url.substring(url.lastIndexOf('/') + 1);
+            if (_uuid.hasMatch(id) &&
+                url == '$api/download/$id' &&
+                RegExp(r'^[0-9]+\.[0-9]+\.[0-9]+$').hasMatch(version) &&
+                code > 0 &&
+                code <= 2100000000 &&
+                size > 0 &&
+                size <= 64 * 1024 * 1024 &&
+                RegExp(r'^[a-f0-9]{64}$').hasMatch(sha256)) {
+              if (code <= installedCode) return null;
+              return (
+                source: source,
+                id: id,
+                version: version,
+                code: code,
+                notes: notes,
+                size: size,
+                sha256: sha256,
+              );
+            }
           }
-        }
-        throw const FormatException('版本信息无效');
-      });
+          throw const FormatException('版本信息无效');
+        },
+      );
+    } catch (error) {
+      if (_unavailable(error)) {
+        // A valid GitHub release remains authoritative if the backup is offline.
+        if (githubCurrent) return null;
+        if (missing) throw const GitHubReleaseMissing();
+      }
+      rethrow;
+    }
+  }
 
   // Only stable, explicitly named ARM64 releases in this repository are eligible.
   Future<AndroidRelease> _github() async {
@@ -236,11 +296,20 @@ class AndroidUpdates {
   Future<void> openDownload(AndroidRelease release) async {
     // Recheck the selected file after confirmation. Only pass typed identifiers to Android.
     if (release.source == UpdateSource.github) {
-      final current = await _github();
-      if (release != current) throw const FormatException('GitHub 版本已变更');
+      try {
+        final current = await _github();
+        if (release != current) throw const FormatException('GitHub 版本已变更');
+      } catch (error) {
+        if (_available == release &&
+            (error is GitHubReleaseMissing || error is FormatException)) {
+          _available = null;
+          _checkedAt = null;
+        }
+        rethrow;
+      }
       final opened = await _system.invokeMethod<bool>('openGitHubDownload', {
-        'version': current.version,
-        'code': current.code,
+        'version': release.version,
+        'code': release.code,
       });
       if (opened != true) throw const HttpException('无法打开浏览器');
       return;

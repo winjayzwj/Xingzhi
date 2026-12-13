@@ -17,7 +17,8 @@ const legacyApi = 'https://xiaoxiguan.winjayzwj.workers.dev/api/android';
 const github =
     'https://api.github.com/repos/winjayzwj/Xingzhi/releases?per_page=10';
 const githubDownload = 'https://github.com/winjayzwj/Xingzhi/releases/download';
-const allSources = ['GET $api/latest', 'GET $legacyApi/latest', 'GET $github'];
+const firstSources = ['GET $github', 'GET $api/latest'];
+const allSources = [...firstSources, 'GET $legacyApi/latest'];
 const id = 'f7a1e298-4932-49b3-b480-e24a6b79acda';
 const url = '$api/download/$id';
 const legacyUrl = '$legacyApi/download/$id';
@@ -62,6 +63,9 @@ class _Server extends Fake implements HttpClient, HttpHeaders {
   final calls = <String>[];
   int closed = 0;
   Object? body = {'release': release};
+  Object? githubBody = [];
+  int githubStatus = 200;
+  bool get isGitHub => calls.last == 'GET $github';
   int status = 200, length = size;
   String etag = '"$hash"';
   bool hang = false;
@@ -113,7 +117,7 @@ class _Reply extends Fake implements HttpClientResponse {
   _Reply(this.server);
   final _Server server;
   @override
-  int get statusCode => server.status;
+  int get statusCode => server.isGitHub ? server.githubStatus : server.status;
   @override
   int get contentLength => server.length;
   @override
@@ -126,7 +130,9 @@ class _Reply extends Fake implements HttpClientResponse {
     void Function()? onDone,
     bool? cancelOnError,
   }) {
-    final bytes = utf8.encode(jsonEncode(server.body));
+    final bytes = utf8.encode(
+      jsonEncode(server.isGitHub ? server.githubBody : server.body),
+    );
     return Stream.fromIterable([bytes.take(5).toList(), bytes.skip(5).toList()])
         .listen(
           onData,
@@ -172,7 +178,7 @@ void main() {
     }
     server.body = {'release': null};
     expect(await updates.latest(1), isNull);
-    expect(server.calls, everyElement('GET $api/latest'));
+    expect(server.calls, [for (int i = 0; i < 16; i++) ...firstSources]);
     expect(server.closed, server.calls.length);
     expect(opened, isEmpty);
   });
@@ -221,12 +227,13 @@ void main() {
         throwsFormatException,
         reason: value.keys.toString(),
       );
-      expect(server.calls.skip(before), ['GET $api/latest']);
+      expect(server.calls.skip(before), firstSources);
     }
     server.body = {'release': release};
     final update = (await updates.latest(1))!;
     for (final status in [302, 401, 404, 429, 500, 503]) {
       server.status = status;
+      server.githubStatus = 429;
       final before = server.calls.length;
       await expectLater(updates.latest(1), throwsA(isA<HttpException>()));
       await expectLater(
@@ -234,9 +241,8 @@ void main() {
         throwsA(isA<HttpException>()),
       );
       expect(server.calls.skip(before), [
-        'GET $api/latest',
+        ...firstSources,
         if (status >= 500) 'GET $legacyApi/latest',
-        if (status >= 500) 'GET $github',
         'HEAD $url',
         if (status >= 500) 'HEAD $legacyUrl',
       ]);
@@ -275,11 +281,7 @@ void main() {
       final update = (await updates.latest(41))!;
       expect(opened, isEmpty);
       await updates.openDownload(update);
-      expect(server.calls, [
-        'GET $api/latest',
-        'GET $legacyApi/latest',
-        'HEAD $legacyUrl',
-      ]);
+      expect(server.calls, [...allSources, 'HEAD $legacyUrl']);
       expect(opened.single.arguments, {'id': id, 'legacy': true});
       expect(opened.single.method, 'openUpdateDownload');
       expect(server.closed - closed, server.calls.length);
@@ -302,7 +304,7 @@ void main() {
         'release': {...release, 'downloadUrl': bad},
       };
       await expectLater(updates.latest(41), throwsFormatException);
-      expect(server.calls, ['GET $api/latest', 'GET $legacyApi/latest']);
+      expect(server.calls, allSources);
     }
     expect(opened, isEmpty);
   });
@@ -336,13 +338,13 @@ void main() {
   });
 
   void offlineWorkers(List<Object> releases) {
-    server.body = releases;
+    server.githubBody = releases;
     server.onOpen = (call) {
       if (call != 'GET $github') throw const SocketException('offline');
     };
   }
 
-  test('备用服务明确撤回、拒绝或返回格式错误时，不再查询 GitHub', () async {
+  test('备用服务明确撤回、拒绝或返回格式错误时，不再重试', () async {
     server.onOpen = (call) {
       if (call == 'GET $api/latest') throw TimeoutException('timeout');
     };
@@ -352,22 +354,16 @@ void main() {
     await expectLater(updates.latest(41), throwsFormatException);
     server.status = 404;
     await expectLater(updates.latest(41), throwsA(isA<HttpException>()));
-    expect(server.calls, [
-      for (int i = 0; i < 3; i++) ...[
-        'GET $api/latest',
-        'GET $legacyApi/latest',
-      ],
-    ]);
+    expect(server.calls, [for (int i = 0; i < 3; i++) ...allSources]);
     expect(server.closed, server.calls.length);
     expect(opened, isEmpty);
   });
 
-  test('两个服务都不可用时按构建号选择最高正式 GitHub APK，确认前只复核 GitHub', () async {
-    server.onOpen = (call) {
-      if (call == 'GET $api/latest') throw const HandshakeException('TLS');
-      server.status = call == 'GET $legacyApi/latest' ? 503 : 200;
+  test('GitHub 有更新时优先返回最高正式版，即使后台有更高版本，下载前只复核 GitHub', () async {
+    server.body = {
+      'release': {...release, 'versionCode': 50},
     };
-    server.body = [
+    server.githubBody = [
       {...githubRelease(code: 80), 'draft': true},
       githubRelease(version: '3.0.0', code: 9),
       githubRelease(),
@@ -376,7 +372,8 @@ void main() {
       githubRelease(code: 41),
     ];
     final update = (await updates.latest(41))!;
-    expect(server.calls, allSources);
+    expect(server.calls, ['GET $github']);
+    expect(update.source, UpdateSource.github);
     expect(update.code, 42);
     expect(update.version, '1.0.2');
     expect(update.notes, contains('更新说明'));
@@ -384,11 +381,13 @@ void main() {
     expect(update.size, size);
     expect(opened, isEmpty);
     await updates.openDownload(update);
-    expect(server.calls, [...allSources, 'GET $github']);
+    expect(server.calls, ['GET $github', 'GET $github']);
     expect(opened.single.method, 'openGitHubDownload');
     expect(opened.single.arguments, {'version': '1.0.2', 'code': 42});
-    expect(await updates.latest(42), isNull);
-    expect(await updates.latest(43), isNull);
+    expect((await updates.latest(42))?.code, 50);
+    expect((await updates.latest(43))?.code, 50);
+    expect(await updates.latest(50), isNull);
+    expect(server.calls.skip(2), [for (var i = 0; i < 3; i++) ...firstSources]);
     expect(server.closed, server.calls.length);
   });
 
@@ -438,7 +437,7 @@ void main() {
         [githubRelease(asset: asset)],
     ]) {
       server.calls.clear();
-      server.body = invalid;
+      server.githubBody = invalid;
       await expectLater(
         updates.latest(41),
         throwsA(isA<GitHubReleaseMissing>()),
@@ -446,6 +445,21 @@ void main() {
       );
       expect(server.calls, allSources);
     }
+    expect(opened, isEmpty);
+  });
+
+  test('备用渠道断网仍能确认 GitHub 正式版不高于本机，撤回后移除提示', () async {
+    offlineWorkers([githubRelease(code: 41)]);
+    expect(await updates.check(41), isNull);
+    expect(server.calls, allSources);
+    server.githubBody = [githubRelease()];
+    expect((await updates.check(41, manual: true))?.code, 42);
+    server.githubBody = [];
+    await expectLater(
+      updates.check(41, manual: true),
+      throwsA(isA<GitHubReleaseMissing>()),
+    );
+    expect(updates.available, isNull);
     expect(opened, isEmpty);
   });
 
@@ -473,7 +487,7 @@ void main() {
       ],
     ]) {
       server.calls.clear();
-      server.body = changed;
+      server.githubBody = changed;
       await expectLater(
         updates.openDownload(update),
         throwsA(isA<Exception>()),
@@ -482,7 +496,7 @@ void main() {
       expect(opened, isEmpty);
     }
     server.calls.clear();
-    server.status = 429;
+    server.githubStatus = 429;
     await expectLater(
       updates.openDownload(update),
       throwsA(isA<HttpException>()),
@@ -490,6 +504,98 @@ void main() {
     expect(server.calls, ['GET $github']);
     expect(opened, isEmpty);
   });
+
+  test('GitHub 连接超时、断网、TLS、限流、仓库不可用或 5xx 时仍能获取后台版本', () async {
+    for (final cause in [
+      TimeoutException('timeout'),
+      const SocketException('offline'),
+      const HandshakeException('TLS'),
+      403,
+      404,
+      429,
+      500,
+      503,
+    ]) {
+      server.calls.clear();
+      server.onOpen = (call) {
+        if (call != 'GET $github') return;
+        if (cause is! int) throw cause;
+        server.githubStatus = cause;
+      };
+      final update = (await updates.latest(41))!;
+      expect(update.source, UpdateSource.pages);
+      expect(update.code, 42);
+      expect(server.calls, firstSources);
+    }
+    expect(opened, isEmpty);
+  });
+
+  test('GitHub 无合格版本仍可由后台独立发版，包括伪造下载地址与遗漏摘要', () async {
+    for (final rows in [
+      [],
+      [
+        {...githubRelease(), 'draft': true},
+      ],
+      [
+        githubRelease(
+          asset: {'browser_download_url': 'https://other.example/download.apk'},
+        ),
+      ],
+      [
+        githubRelease(asset: {'digest': null}),
+      ],
+      [githubRelease(code: 41)],
+      [
+        for (var i = 0; i < 10; i++) githubRelease(code: 41),
+        githubRelease(code: 100),
+      ],
+    ]) {
+      server.calls.clear();
+      server.githubBody = rows;
+      final update = (await updates.latest(41))!;
+      expect(update.source, UpdateSource.pages);
+      expect(update.id, id);
+      expect(server.calls, firstSources);
+    }
+    expect(opened, isEmpty);
+  });
+
+  test('GitHub 重定向或未授权不自动跟随，异常响应无法打开下载', () async {
+    for (final code in [301, 302, 401]) {
+      server.calls.clear();
+      server.githubStatus = code;
+      await expectLater(updates.latest(41), throwsA(isA<HttpException>()));
+      expect(server.calls, ['GET $github']);
+    }
+    server.githubStatus = 200;
+    server.githubBody = {'invalid': true};
+    await expectLater(updates.latest(41), throwsFormatException);
+    expect(opened, isEmpty);
+  });
+
+  test('同一轮静默与手动检查共用请求，静默检查缓存 15 分钟，手动刷新不受限制', () async {
+    var clock = DateTime(2026, 12, 1, 12);
+    updates = AndroidUpdates(createClient: () => server, now: () => clock);
+    server.githubBody = [githubRelease()];
+    final pending = updates.check(41);
+    expect(identical(pending, updates.check(41, manual: true)), isTrue);
+    expect((await pending)?.code, 42);
+    expect(updates.available?.code, 42);
+    server.githubBody = [githubRelease(code: 43)];
+    clock = clock.add(const Duration(minutes: 14, seconds: 59));
+    expect((await updates.check(41))?.code, 42);
+    expect(server.calls, ['GET $github']);
+    clock = clock.add(const Duration(seconds: 1));
+    expect((await updates.check(41))?.code, 43);
+    server.githubBody = [];
+    server.body = {'release': null};
+    expect(await updates.check(41, manual: true), isNull);
+    expect(updates.available, isNull);
+    expect(server.calls, ['GET $github', 'GET $github', ...firstSources]);
+    expect(opened, isEmpty);
+  });
+
+  final badge = find.byKey(const ValueKey('update-available'));
 
   Future<void> mount(WidgetTester t) async {
     final state = AppState(notifications: SilentNotifications());
@@ -516,22 +622,77 @@ void main() {
       t.widget<ListTile>(find.widgetWithText(ListTile, '检查更新')).subtitle,
       isNull,
     );
-    expect(server.calls, isEmpty);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(opened, isEmpty);
   }
 
-  testWidgets('GitHub 暂无合格版本时说明原因，与已是最新区分', (t) async {
+  testWidgets('进入我的静默查 GitHub，提示新版，取消时保留图标，撤回后消失', (t) async {
+    server.githubBody = [githubRelease()];
     await mount(t);
-    offlineWorkers([]);
+    expect(server.calls, ['GET $github']);
+    expect(badge, findsOneWidget);
+    expect(t.getSize(badge), const Size.square(24));
+    expect(find.bySemanticsLabel(RegExp('有新版本 1.0.2')), findsOneWidget);
+    await t.tap(badge);
+    await t.pumpAndSettle();
+    expect(find.text('发现新版本 1.0.2'), findsOneWidget);
+    expect(find.textContaining('GitHub · '), findsOneWidget);
+    await t.tap(find.text('取消'));
+    await t.pumpAndSettle();
+    expect(badge, findsOneWidget);
+    server.githubBody = [];
+    server.body = {'release': null};
     await t.tap(find.text('检查更新'));
     await t.pumpAndSettle();
-    expect(find.text('更新服务暂不可用，GitHub 暂无可用版本'), findsOneWidget);
-    expect(find.text('暂无可用更新'), findsNothing);
-    expect(server.calls, allSources);
+    expect(badge, findsNothing);
+    expect(find.text('暂无可用更新'), findsOneWidget);
+    expect(server.calls, ['GET $github', 'GET $github', ...firstSources]);
     expect(opened, isEmpty);
   });
 
-  testWidgets('打开个人页不联网，点按检查后可取消，确认时只传 ID 和来源标记给系统', (t) async {
+  testWidgets('GitHub 版本在确认下载前撤回时不再亮标', (t) async {
+    server.githubBody = [githubRelease()];
     await mount(t);
+    await t.tap(find.text('检查更新'));
+    await t.pumpAndSettle();
+    server.githubBody = [];
+    await t.tap(find.text('前往下载'));
+    await t.pumpAndSettle();
+    expect(badge, findsNothing);
+    expect(find.text('此版本已下架，请重新检查更新'), findsOneWidget);
+    expect(opened, isEmpty);
+  });
+
+  testWidgets('同一构建号、草稿和预发布不亮标', (t) async {
+    server.githubBody = [
+      githubRelease(code: 41),
+      {...githubRelease(), 'draft': true},
+      {...githubRelease(), 'prerelease': true},
+    ];
+    server.body = {'release': null};
+    await mount(t);
+    expect(badge, findsNothing);
+    expect(server.calls, firstSources);
+  });
+
+  testWidgets('GitHub 暂无合格版本时说明原因，与已是最新区分', (t) async {
+    offlineWorkers([]);
+    await mount(t);
+    expect(badge, findsNothing);
+    expect(server.calls, allSources);
+    await t.tap(find.text('检查更新'));
+    await t.pumpAndSettle();
+    expect(find.text('GitHub 暂无可用版本，备用服务暂时无法连接'), findsOneWidget);
+    expect(find.text('暂无可用更新'), findsNothing);
+    expect(server.calls, [...allSources, ...allSources]);
+    expect(opened, isEmpty);
+  });
+
+  testWidgets('后台也能触发更新图标，点按检查后可取消，确认时只传 ID 和来源标记给系统', (t) async {
+    await mount(t);
+    expect(server.calls, firstSources);
+    expect(badge, findsOneWidget);
     for (final action in ['取消', '前往下载']) {
       await t.tap(find.text('检查更新'));
       await t.pumpAndSettle();
@@ -541,27 +702,31 @@ void main() {
       await t.tap(find.text(action));
       await t.pumpAndSettle();
     }
-    expect(server.calls, ['GET $api/latest', 'GET $api/latest', 'HEAD $url']);
+    expect(server.calls, [
+      for (var i = 0; i < 3; i++) ...firstSources,
+      'HEAD $url',
+    ]);
     expect(opened.single.method, 'openUpdateDownload');
     expect(opened.single.arguments, {'id': id, 'legacy': false});
   });
 
   testWidgets('检查期间重复点按不会并发请求，超时释放后可以重试', (t) async {
-    await mount(t);
     server.hang = true;
+    await mount(t);
+    expect(badge, findsNothing);
     await t.tap(find.text('检查更新'));
     await t.pump();
     await t.tap(find.text('正在检查更新…'));
     expect(server.calls, hasLength(1));
-    await t.pump(const Duration(seconds: 4));
-    expect(server.calls, ['GET $api/latest', 'GET $legacyApi/latest']);
+    await t.pump(const Duration(seconds: 5));
+    expect(server.calls, firstSources);
     expect(server.closed, 1);
     expect(find.text('正在检查更新…'), findsOneWidget);
-    await t.pump(const Duration(seconds: 3));
+    await t.pump(const Duration(seconds: 4));
     expect(server.calls, allSources);
     expect(server.closed, 2);
     expect(find.text('正在检查更新…'), findsOneWidget);
-    await t.pump(const Duration(seconds: 5));
+    await t.pump(const Duration(seconds: 3));
     await t.pumpAndSettle();
     expect(find.text('无法连接更新服务，请检查网络后重试'), findsOneWidget);
     expect(server.closed, 3);
@@ -572,7 +737,8 @@ void main() {
     await t.tap(find.text('检查更新'));
     await t.pumpAndSettle();
     expect(find.text('暂无可用更新'), findsOneWidget);
-    expect(server.closed, 4);
+    expect(server.closed, 5);
+    expect(badge, findsNothing);
     expect(opened, isEmpty);
   });
 }

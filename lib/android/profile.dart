@@ -19,42 +19,70 @@ import 'updates.dart';
 String _csv(HabitBackup data) => exportEventsCsv(data.habits, data.events);
 
 class ProfilePage extends StatefulWidget {
-  const ProfilePage({
-    super.key,
-    required this.state,
-    this.updates = const AndroidUpdates(),
-  });
+  const ProfilePage({super.key, required this.state, this.updates});
   final AppState state;
-  final AndroidUpdates updates;
+  final AndroidUpdates? updates;
 
   @override
   State<ProfilePage> createState() => _ProfilePageState();
 }
 
-class _ProfilePageState extends State<ProfilePage> {
+class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
   final files = DataFileService();
   AppState get state => widget.state;
   bool busy = false;
   bool checking = false;
-  late Future<InstalledVersion> version = widget.updates.installed();
+  late final updates = widget.updates ?? AndroidUpdates();
+  late Future<InstalledVersion> version = updates.installed();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_refreshBadge());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !checking) {
+      unawaited(_refreshBadge());
+    }
+  }
+
+  Future<void> _refreshBadge() async {
+    final before = updates.available;
+    try {
+      final local = await version;
+      if (!mounted) return;
+      await updates.check(local.code);
+    } catch (_) {
+      // The profile remains usable offline. Only explicit checks report errors.
+    } finally {
+      if (mounted && before != updates.available) setState(() {});
+    }
+  }
 
   Future<void> checkUpdate(InstalledVersion? installed) async {
     if (checking) return;
     setState(() => checking = true);
     var opening = false;
     try {
-      installed ??= await (version = widget.updates.installed());
+      installed ??= await (version = updates.installed());
       if (!mounted) return;
-      final update = await widget.updates.latest(installed.code);
+      final update = await updates.check(installed.code, manual: true);
       if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
       if (update == null) {
         notice(context, '暂无可用更新');
         return;
       }
       final size = (update.size / (1024 * 1024)).toStringAsFixed(1);
-      final source = update.source == UpdateSource.github
-          ? 'GitHub 备用渠道 · '
-          : '';
+      final source = update.source == UpdateSource.github ? 'GitHub · ' : '';
       final accepted = await confirm(
         context,
         '发现新版本 ${update.version}',
@@ -63,11 +91,12 @@ class _ProfilePageState extends State<ProfilePage> {
       );
       if (!accepted || !mounted) return;
       opening = true;
-      await widget.updates.openDownload(update);
+      await updates.openDownload(update);
     } catch (error) {
       if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
       notice(context, switch (error) {
-        GitHubReleaseMissing() => '更新服务暂不可用，GitHub 暂无可用版本',
+        GitHubReleaseMissing() when opening => '此版本已下架，请重新检查更新',
+        GitHubReleaseMissing() => 'GitHub 暂无可用版本，备用服务暂时无法连接',
         TimeoutException() || SocketException() => '无法连接更新服务，请检查网络后重试',
         _ => opening ? '暂时无法下载，请重新检查更新' : '检查更新失败，请稍后重试',
       });
@@ -231,6 +260,7 @@ class _ProfilePageState extends State<ProfilePage> {
     VoidCallback? tap, {
     String? subtitle,
     double? rowHeight,
+    AndroidRelease? available,
   }) => ListTile(
     contentPadding: const EdgeInsets.symmetric(horizontal: 4),
     minTileHeight:
@@ -250,7 +280,32 @@ class _ProfilePageState extends State<ProfilePage> {
           )
         : Text(title),
     subtitle: subtitle == null ? null : Text(subtitle),
-    trailing: const Icon(Icons.chevron_right_rounded),
+    trailing: available == null
+        ? const Icon(Icons.chevron_right_rounded)
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Semantics(
+                label: '有新版本 ${available.version}',
+                child: ExcludeSemantics(
+                  child: Image.asset(
+                    'assets/android/update_available.png',
+                    key: const ValueKey('update-available'),
+                    width: 24,
+                    height: 24,
+                    filterQuality: FilterQuality.medium,
+                    errorBuilder: (_, _, _) => const Icon(
+                      Icons.arrow_circle_up_rounded,
+                      color: Color(0xff0da85a),
+                      size: 24,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              const Icon(Icons.chevron_right_rounded),
+            ],
+          ),
     onTap: busy ? null : tap,
   );
 
@@ -428,6 +483,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       Icons.system_update_rounded,
                       checking ? '正在检查更新…' : '检查更新',
                       checking || loading ? null : () => checkUpdate(local),
+                      available: updates.available,
                     ),
                     const Divider(height: 1, indent: 44),
                     row(

@@ -35,6 +35,8 @@ flutter:
   assets:
     - path: assets/android/panda.png
       platforms: [android]
+    - path: assets/android/update_available.png
+      platforms: [android]
     - path: assets/android/sunrise.webp
       platforms: [android]
     - path: assets/android/actions/
