@@ -1,5 +1,7 @@
 # 版本中心
 
+[部署与发版手册](DEPLOYMENT.md) · [发版验收](DEPLOYMENT.md#verify) · [客户端接入](DEPLOYMENT.md#client) · [Cloudflare 部署](DEPLOYMENT.md#cloudflare)
+
 [管理后台](https://releases.winjayzwj.workers.dev/) 使用独立管理员密钥登录。同一管理员管理全部应用。每个应用有自己的 GitHub 仓库、更新接口、构建号和线上版本。登录无需提供 Cloudflare 或 GitHub 凭据。
 
 ## 接入另一个应用
@@ -38,6 +40,7 @@ shasum -a 256 "$apk"
 ## 接口与存储
 
 - 公开接口 `GET /api/apps/{slug}/latest` 只返回该应用当前发布的版本。小习惯的[通用地址](https://releases.winjayzwj.workers.dev/api/apps/xiaoxiguan/latest)和旧客户端读取同一份数据。Android 下载地址为 `/api/apps/{slug}/download/{id}`。其他平台的 `downloadUrl` 指向管理员填写的外部链接，`size` 为 0，`sha256` 为 null。
+- 小习惯从 1.0.2 起优先使用 [Pages 只读接口](https://xingzhi-releases-winjayzwj.pages.dev/api/apps/xiaoxiguan/latest)。它和 Workers 读取同一份版本数据，部署配置与验收见[操作手册](DEPLOYMENT.md#cloudflare)。
 - 为小习惯保留的 [GET /api/android/latest](https://xiaoxiguan.winjayzwj.workers.dev/api/android/latest) 在没有线上版本时返回 `{"release":null}`。有版本时返回版本号、构建号、更新说明、字节数、SHA-256、发布时间和同源下载链接。
 - 下载接口 `GET /api/android/download/{id}` 支持 HEAD 和单段 Range。客户端仅在用户确认后核对 HTTPS 主机、下载路径、长度和 ETag，再打开系统浏览器。不会请求后台安装权限。浏览器接手后的文件完整性与签名由安装流程负责。
 - 管理 API 只接受登录会话。写请求校验同源 Origin 和自定义请求头。会话最长 12 小时，退出后立即失效。发布或撤回时会核对操作开始时的线上版本 ID，拒绝过时请求。

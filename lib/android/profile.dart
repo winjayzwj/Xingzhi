@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io' show SocketException;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -58,14 +61,61 @@ class _ProfilePageState extends State<ProfilePage> {
       if (!accepted || !mounted) return;
       opening = true;
       await widget.updates.openDownload(update);
-    } catch (_) {
-      if (mounted) {
-        notice(context, opening ? '暂时无法下载，请重新检查更新' : '检查更新失败，请稍后重试');
-      }
+    } catch (error) {
+      if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+      notice(context, switch (error) {
+        TimeoutException() || SocketException() => '无法连接更新服务，请检查网络后重试',
+        _ => opening ? '暂时无法下载，请重新检查更新' : '检查更新失败，请稍后重试',
+      });
     } finally {
       if (mounted) setState(() => checking = false);
     }
   }
+
+  Future<void> about(InstalledVersion? local) => showDialog<void>(
+    context: context,
+    builder: (dialog) {
+      final text = Theme.of(dialog).textTheme;
+      return AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+        scrollable: true,
+        title: const Column(
+          spacing: 12,
+          children: [HabitLogo(size: 68), Text(androidAppName)],
+        ),
+        contentPadding: const EdgeInsets.fromLTRB(24, 4, 24, 20),
+        content: Column(
+          children: [
+            Text(
+              local == null ? '暂时无法读取版本' : '版本 ${local.name} (${local.code})',
+              style: text.bodySmall,
+            ),
+            const SizedBox(height: 20),
+            const Text('记录每日习惯、专注时间和倒数日。数据保存在本机，换机前请导出 JSON 备份。'),
+            const Divider(height: 32),
+            Wrap(
+              spacing: 12,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('开发者', style: text.bodySmall),
+                Text('曾文杰', style: text.bodyLarge),
+              ],
+            ),
+          ],
+        ),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+        actions: [
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('知道了'),
+            ),
+          ),
+        ],
+      );
+    },
+  );
 
   Future<void> changeAppearance(Future<void> update) async {
     try {
@@ -176,10 +226,13 @@ class _ProfilePageState extends State<ProfilePage> {
     String title,
     VoidCallback? tap, {
     String? subtitle,
+    double? rowHeight,
   }) => ListTile(
     contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-    minTileHeight: subtitle == null ? kMinInteractiveDimension : null,
-    leading: Icon(icon),
+    minTileHeight:
+        rowHeight ?? (subtitle == null ? kMinInteractiveDimension : null),
+    minVerticalPadding: rowHeight != null ? 2 : null,
+    leading: Icon(icon, size: rowHeight != null ? 20 : null),
     title: subtitle == null
         ? FittedBox(
             fit: BoxFit.scaleDown,
@@ -204,6 +257,11 @@ class _ProfilePageState extends State<ProfilePage> {
       final text = Theme.of(context).textTheme;
       final active = state.activeHabits.length;
       final capability = state.notificationCapability;
+      final backupHeight = MediaQuery.textScalerOf(context).scale(14) > 16
+          ? kMinInteractiveDimension
+          : MediaQuery.accessibleNavigationOf(context)
+          ? 44.0
+          : 40.0;
       const panelPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 12);
       const themes = {
         XingzhiThemePreference.system: '跟随系统',
@@ -323,45 +381,62 @@ class _ProfilePageState extends State<ProfilePage> {
           ),
           const SizedBox(height: 14),
           Panel(
-            padding: panelPadding,
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text('数据与备份', style: text.titleMedium),
-                const SizedBox(height: 6),
+                const SizedBox(height: 2),
                 if (busy) const LinearProgressIndicator(),
                 row(
                   Icons.file_download_outlined,
                   '导出 JSON 备份',
                   () => run(() => export(csv: false)),
+                  rowHeight: backupHeight,
                 ),
                 row(
                   Icons.table_chart_outlined,
                   '导出 CSV 表格',
                   () => run(() => export(csv: true)),
+                  rowHeight: backupHeight,
                 ),
-                row(Icons.restore_rounded, '恢复备份', () => run(restore)),
+                row(
+                  Icons.restore_rounded,
+                  '恢复备份',
+                  () => run(restore),
+                  rowHeight: backupHeight,
+                ),
               ],
             ),
           ),
           const SizedBox(height: 14),
           Panel(
-            padding: panelPadding,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             child: FutureBuilder(
               future: version,
               builder: (_, snapshot) {
                 final local = snapshot.data;
                 final loading =
                     snapshot.connectionState != ConnectionState.done;
-                return row(
-                  Icons.system_update_rounded,
-                  checking ? '正在检查更新…' : '检查更新',
-                  checking || loading ? null : () => checkUpdate(local),
-                  subtitle: local != null
-                      ? '当前版本 ${local.name} (${local.code})'
-                      : loading
-                      ? '正在读取版本…'
-                      : '未能读取版本，点按重试',
+                return Column(
+                  children: [
+                    row(
+                      Icons.system_update_rounded,
+                      checking ? '正在检查更新…' : '检查更新',
+                      checking || loading ? null : () => checkUpdate(local),
+                      subtitle: local != null
+                          ? '当前版本 ${local.name} (${local.code})'
+                          : loading
+                          ? '正在读取版本…'
+                          : '未能读取版本，点按重试',
+                    ),
+                    const Divider(height: 1, indent: 44),
+                    row(
+                      Icons.info_outline_rounded,
+                      '关于$androidAppName',
+                      () => about(local),
+                    ),
+                  ],
                 );
               },
             ),

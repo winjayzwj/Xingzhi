@@ -46,9 +46,14 @@ class MainActivity : FlutterActivity() {
                     "openUpdateDownload" -> {
                         try {
                             // Accept only a canonical release ID, never an arbitrary URL or intent.
-                            val id = call.arguments as String
+                            val id = requireNotNull(call.argument<String>("id"))
                             require(UUID.fromString(id).toString() == id)
-                            val url = Uri.parse("https://xiaoxiguan.winjayzwj.workers.dev/api/android/download/$id")
+                            val base = if (requireNotNull(call.argument<Boolean>("legacy"))) {
+                                "https://xiaoxiguan.winjayzwj.workers.dev/api/android"
+                            } else {
+                                "https://xingzhi-releases-winjayzwj.pages.dev/api/apps/xiaoxiguan"
+                            }
+                            val url = Uri.parse("$base/download/$id")
                             startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE))
                             result.success(true)
                         } catch (error: Exception) {

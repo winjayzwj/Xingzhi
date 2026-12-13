@@ -12,9 +12,11 @@ import 'package:xingzhi/app/app_state.dart';
 
 import 'silent_notifications.dart';
 
-const api = 'https://xiaoxiguan.winjayzwj.workers.dev/api/android';
+const api = 'https://xingzhi-releases-winjayzwj.pages.dev/api/apps/xiaoxiguan';
+const legacyApi = 'https://xiaoxiguan.winjayzwj.workers.dev/api/android';
 const id = 'f7a1e298-4932-49b3-b480-e24a6b79acda';
 const url = '$api/download/$id';
+const legacyUrl = '$legacyApi/download/$id';
 const size = 31000000;
 final hash = 'abcd' * 16;
 final release = {
@@ -33,6 +35,7 @@ class _Server extends Fake implements HttpClient, HttpHeaders {
   int status = 200, length = size;
   String etag = '"$hash"';
   bool hang = false;
+  void Function(String call)? onOpen;
 
   @override
   String? value(String name) => name == HttpHeaders.etagHeader ? etag : null;
@@ -40,6 +43,7 @@ class _Server extends Fake implements HttpClient, HttpHeaders {
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async {
     calls.add('$method $url');
+    onOpen?.call(calls.last);
     if (hang) return Completer<HttpClientRequest>().future;
     return _Request(this);
   }
@@ -148,6 +152,7 @@ void main() {
         {'notes': '长' * 12000},
         {'sha256': 'bad'},
         for (final bad in [
+          legacyUrl,
           'http${url.substring(5)}',
           '$url#fragment',
           '$url?redirect=other',
@@ -155,6 +160,8 @@ void main() {
           '$url/',
           '$url\n',
           '$api/download/%2e%2e/$id',
+          url.replaceFirst('xiaoxiguan/', 'another-app/'),
+          url.replaceFirst('.dev/', '.dev:444/'),
           url.replaceFirst('.dev/', '.dev@other.example/'),
           url.replaceFirst('.dev/', '.dev.evil.example/'),
           'intent://$id',
@@ -168,21 +175,30 @@ void main() {
         },
     ]) {
       server.body = value;
+      final before = server.calls.length;
       await expectLater(
         updates.latest(1),
         throwsFormatException,
         reason: value.keys.toString(),
       );
+      expect(server.calls.skip(before), ['GET $api/latest']);
     }
     server.body = {'release': release};
     final update = (await updates.latest(1))!;
-    for (final status in [302, 404, 500]) {
+    for (final status in [302, 401, 404, 429, 500, 503]) {
       server.status = status;
+      final before = server.calls.length;
       await expectLater(updates.latest(1), throwsA(isA<HttpException>()));
       await expectLater(
         updates.openDownload(update),
         throwsA(isA<HttpException>()),
       );
+      expect(server.calls.skip(before), [
+        'GET $api/latest',
+        if (status >= 500) 'GET $legacyApi/latest',
+        'HEAD $url',
+        if (status >= 500) 'HEAD $legacyUrl',
+      ]);
     }
     server.status = 200;
     server.length--;
@@ -190,8 +206,90 @@ void main() {
     server.length++;
     server.etag = '"different"';
     await expectLater(updates.openDownload(update), throwsFormatException);
+    expect(server.calls.reversed.take(2), ['HEAD $url', 'HEAD $url']);
     expect(server.closed, server.calls.length);
     expect(opened, isEmpty);
+  });
+
+  test('超时、断网、TLS 或服务端异常仅重试一次，下载优先使用成功的更新源', () async {
+    for (final cause in [
+      TimeoutException('timeout'),
+      const SocketException('offline'),
+      const HandshakeException('TLS'),
+      500,
+      503,
+    ]) {
+      final closed = server.closed;
+      server.calls.clear();
+      opened.clear();
+      server.body = {
+        'release': {...release, 'downloadUrl': legacyUrl},
+      };
+      server.onOpen = (call) {
+        server.status = 200;
+        if (call != 'GET $api/latest') return;
+        if (cause is! int) throw cause;
+        server.status = cause;
+      };
+      final update = (await updates.latest(41))!;
+      expect(opened, isEmpty);
+      await updates.openDownload(update);
+      expect(server.calls, [
+        'GET $api/latest',
+        'GET $legacyApi/latest',
+        'HEAD $legacyUrl',
+      ]);
+      expect(opened.single.arguments, {'id': id, 'legacy': true});
+      expect(server.closed - closed, server.calls.length);
+    }
+  });
+
+  test('备用源响应中的链接也必须匹配此次请求，拒绝跨源和伪造链接', () async {
+    server.onOpen = (call) {
+      if (call == 'GET $api/latest') throw const SocketException('offline');
+    };
+    for (final bad in [
+      url,
+      legacyUrl.replaceFirst('.dev/', '.dev@other.example/'),
+      legacyUrl.replaceFirst('android/', 'apps/xiaoxiguan/'),
+      '$legacyUrl?redirect=other',
+      '$legacyUrl#extra',
+    ]) {
+      server.calls.clear();
+      server.body = {
+        'release': {...release, 'downloadUrl': bad},
+      };
+      await expectLater(updates.latest(41), throwsFormatException);
+      expect(server.calls, ['GET $api/latest', 'GET $legacyApi/latest']);
+    }
+    expect(opened, isEmpty);
+  });
+
+  test('HEAD 双向切换以最终校验通过的源为准，校验失败不打开浏览器', () async {
+    for (final legacy in [false, true]) {
+      final first = legacy ? legacyUrl : url;
+      final second = legacy ? url : legacyUrl;
+      server.body = {
+        'release': {...release, 'downloadUrl': first},
+      };
+      server.onOpen = (call) {
+        if (call == 'HEAD $first' || legacy && call == 'GET $api/latest') {
+          throw const SocketException('offline');
+        }
+      };
+      final update = (await updates.latest(41))!;
+      server.calls.clear();
+      opened.clear();
+      server.etag = '"different"';
+      await expectLater(updates.openDownload(update), throwsFormatException);
+      expect(server.calls, ['HEAD $first', 'HEAD $second']);
+      expect(opened, isEmpty);
+      server.calls.clear();
+      server.etag = '"$hash"';
+      await updates.openDownload(update);
+      expect(server.calls, ['HEAD $first', 'HEAD $second']);
+      expect(opened.single.arguments, {'id': id, 'legacy': !legacy});
+    }
   });
 
   Future<void> mount(WidgetTester t) async {
@@ -218,7 +316,7 @@ void main() {
     expect(server.calls, isEmpty);
   }
 
-  testWidgets('打开个人页不联网，点按检查后可取消，确认时只传 ID 给系统', (t) async {
+  testWidgets('打开个人页不联网，点按检查后可取消，确认时只传 ID 和来源标记给系统', (t) async {
     await mount(t);
     for (final action in ['取消', '前往下载']) {
       await t.tap(find.text('检查更新'));
@@ -230,7 +328,7 @@ void main() {
       await t.pumpAndSettle();
     }
     expect(server.calls, ['GET $api/latest', 'GET $api/latest', 'HEAD $url']);
-    expect(opened.single.arguments, id);
+    expect(opened.single.arguments, {'id': id, 'legacy': false});
   });
 
   testWidgets('检查期间重复点按不会并发请求，超时释放后可以重试', (t) async {
@@ -240,10 +338,14 @@ void main() {
     await t.pump();
     await t.tap(find.text('正在检查更新…'));
     expect(server.calls, hasLength(1));
-    await t.pump(const Duration(seconds: 11));
-    await t.pumpAndSettle();
-    expect(find.text('检查更新失败，请稍后重试'), findsOneWidget);
+    await t.pump(const Duration(seconds: 5));
+    expect(server.calls, ['GET $api/latest', 'GET $legacyApi/latest']);
     expect(server.closed, 1);
+    expect(find.text('正在检查更新…'), findsOneWidget);
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    expect(find.text('无法连接更新服务，请检查网络后重试'), findsOneWidget);
+    expect(server.closed, 2);
     server.hang = false;
     server.body = {'release': null};
     await t.pump(const Duration(seconds: 3));
@@ -251,7 +353,7 @@ void main() {
     await t.tap(find.text('检查更新'));
     await t.pumpAndSettle();
     expect(find.text('暂无可用更新'), findsOneWidget);
-    expect(server.closed, 2);
+    expect(server.closed, 3);
     expect(opened, isEmpty);
   });
 }

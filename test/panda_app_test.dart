@@ -238,10 +238,11 @@ void main() {
     expect(find.byType(HabitLogo), findsOneWidget);
     final restore = find.widgetWithText(ListTile, '恢复备份');
     expect(restore.hitTestable(), findsOneWidget);
-    expect(
-      t.getSize(restore).height,
-      greaterThanOrEqualTo(kMinInteractiveDimension),
-    );
+    for (final label in ['导出 JSON 备份', '导出 CSV 表格', '恢复备份']) {
+      final row = find.widgetWithText(ListTile, label);
+      expect(t.getSize(row).height, 40);
+      expect(row.hitTestable(), findsOneWidget);
+    }
     expect(
       t.getBottomLeft(restore).dy,
       lessThan(t.getTopLeft(find.byTooltip('新建')).dy),

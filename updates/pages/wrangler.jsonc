@@ -1,0 +1,6 @@
+{
+  "name": "xingzhi-releases-winjayzwj",
+  "pages_build_output_dir": "../edge",
+  "compatibility_date": "2026-06-01",
+  "services": [{ "binding": "CENTER", "service": "xiaoxiguan", "environment": "production" }]
+}
