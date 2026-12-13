@@ -4,6 +4,8 @@ const auth = $('#auth'), editor = $('#editor'), detail = $('#detail'), confirm =
 const draft = $('#draft'), apk = $('#apk'), filter = $('#filter');
 const settings = $('#settings-dialog'), settingsForm = $('#settings-form');
 const github = $('#github'), githubForm = $('#github-form');
+const pull = $('#pull'), repository = $('#repository'), autoSync = $('#auto-sync');
+const pulling = new Set();
 const requested = { 'X-Requested-With': 'SmallHabits' };
 const labels = { draft: '草稿', active: '已上线', archived: '已归档' };
 const platforms = { android: 'Android', ios: 'iOS', macos: 'macOS', windows: 'Windows', linux: 'Linux', web: 'Web', other: '其他' };
@@ -73,6 +75,7 @@ function clearApp() {
   $('#switcher').replaceChildren();
   $('#app-name').replaceChildren();
   $('#repo span').textContent = '';
+  $('#sync-result').textContent = $('#sync-time').textContent = '';
   $('#repo').removeAttribute('href');
   $('#latest').removeAttribute('href');
   $('#detail dl').replaceChildren();
@@ -122,7 +125,8 @@ async function api(path, method = 'GET', data, signal) {
   }
   const result = response.status === 204 ? {} : await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (scoped && [404, 409].includes(response.status)) await refresh();
+    if (scoped && headers['X-App-Revision'] === app?.revision && !desk.inert &&
+        [404, 409].includes(response.status)) await refresh();
     const err = new Error(result.error || '操作失败，请稍后重试。');
     err.status = response.status;
     throw err;
@@ -236,19 +240,75 @@ function renderApps() {
   }
   $('#app-name').replaceChildren(document.createTextNode(app.name), el('span', platforms[app.platform]));
   $('#latest').href = app.latestUrl;
-  $('#repo').hidden = !app.repo;
+  $('#repo').hidden = $('#sync-summary').hidden = !app.repo;
+  $('#no-repo').hidden = Boolean(app.repo);
+  pull.setAttribute('aria-describedby', app.repo ? 'sync-summary' : 'no-repo');
+  pull.setAttribute('aria-haspopup', app.repo ? 'false' : 'dialog');
   if (app.repo) {
     $('#repo span').textContent = app.repo;
     $('#repo').href = 'https://github.com/' + app.repo;
   }
+  renderSync();
   $('#source').textContent = android() ? '安装包' : '来源';
 }
 $('#switcher').onchange = event => refresh(event.target.value);
+
+function renderSync() {
+  const pending = pulling.has(app.revision);
+  pull.setAttribute('aria-disabled', String(pending));
+  pull.setAttribute('aria-busy', String(pending));
+  pull.querySelector('span').textContent = pending ? '拉取中…' : '拉取更新';
+  if (!app.repo) return;
+  const { sync } = app;
+  $('#sync-mode').textContent = app.autoSync ? '每小时自动拉取' : '自动拉取已关闭';
+  const time = $('#sync-time');
+  time.hidden = !sync?.checkedAt;
+  if (!time.hidden) {
+    time.dateTime = sync.checkedAt;
+    time.textContent = '上次检查 ' + stamp(sync.checkedAt);
+  }
+  const result = $('#sync-result');
+  result.dataset.state = sync?.status || '';
+  const message = sync?.message || '尚未检查';
+  if (result.textContent !== message) result.textContent = message;
+}
+
+function ensureRepo() {
+  if (app.repo) return true;
+  openSettings(false);
+  repository.focus();
+  error(settings, '请先填写并保存 GitHub 仓库。');
+  return false;
+}
+
+pull.addEventListener('click', async () => {
+  const { revision } = app;
+  if (pulling.has(revision) || !ensureRepo()) return;
+  pulling.add(revision);
+  renderSync();
+  try {
+    const result = await api(endpoint('/sync'), 'POST', {});
+    if (!result || app?.revision !== revision || desk.inert) return;
+    if (result.sync?.message && result.sync.message === app.sync?.message) notice(result.sync.message);
+    app.sync = result.sync;
+    if (result.release) filter.value = '';
+    const focused = document.activeElement === pull;
+    await refresh();
+    if (focused && app?.revision === revision && !desk.inert && document.activeElement === document.body) pull.focus();
+  } catch (err) {
+    if (app?.revision === revision) app.sync = {status:'error', message:err.message};
+  } finally {
+    pulling.delete(revision);
+    if (app?.revision === revision) renderSync();
+  }
+});
 
 for (const [key, label] of Object.entries(platforms)) $('#platform').add(new Option(label, key));
 $('#platform').onchange = () => {
   $('#package-hint').hidden = $('#package-name').required = $('#platform').value === 'android';
 };
+
+repository.oninput = () => { $('#sync-option').hidden = !repository.value.trim(); };
 
 function openSettings(create) {
   settingsForm.reset();
@@ -256,6 +316,8 @@ function openSettings(create) {
   if (!create) {
     for (const field of settingsForm.querySelectorAll('[name]')) field.value = app[field.name] || '';
   }
+  autoSync.checked = create || !app.repo || app.autoSync !== false;
+  repository.oninput();
   $('#app-title').textContent = create ? '添加应用' : '应用设置';
   $('#settings-form [type=submit]').textContent = create ? '添加' : '保存';
   $('#slug').readOnly = $('#platform').disabled = $('#slug-hint').hidden = !create;
@@ -270,6 +332,7 @@ settingsForm.onsubmit = async event => {
   event.preventDefault();
   const create = !$('#slug').readOnly;
   const data = Object.fromEntries([...settingsForm.querySelectorAll('[name]')].map(field => [field.name, field.value.trim()]));
+  data.autoSync = Boolean(data.repo) && autoSync.checked;
   busy(settings, true);
   error(settings);
   try {
@@ -375,12 +438,7 @@ function resetGithub() {
 }
 github.onclose = resetGithub;
 $('#from-github').onclick = () => {
-  if (!app.repo) {
-    openSettings(false);
-    $('#repository').focus();
-    error(settings, '请先填写并保存 GitHub 仓库。');
-    return;
-  }
+  if (!ensureRepo()) return;
   resetGithub();
   $('#github-repo').textContent = app.repo;
   openDialog(github);

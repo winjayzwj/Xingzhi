@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { GitHubError, normalizeRepo, listReleases, downloadApk, downloadPublicApk } from '../src/github.mjs';
+import { GitHubError, normalizeRepo, listReleases, downloadApk, downloadPublicApk,
+  latestCandidate, downloadCandidate } from '../src/github.mjs';
 
 const repo = 'winjayzwj/Xingzhi';
 const root = 'https://api.github.com/repos/' + repo + '/releases';
@@ -16,7 +17,7 @@ const resolve = value => Response.json(value);
 function responses(t, ...answers) {
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
-    calls.push({url, headers: new Headers(init.headers), redirect: init.redirect, cache: init.cache, credentials: init.credentials});
+    calls.push({url,method:init.method,headers: new Headers(init.headers), redirect: init.redirect, cache: init.cache, credentials: init.credentials});
     const res = answers.shift();
     if (res instanceof Response) return res;
     throw new Error('private.example/' + token);
@@ -138,6 +139,138 @@ test('no error leaks upstream URLs, response bodies, network details or a token'
 
 const publicAsset = {tag:'v1.0.0+测试', name:'小习惯 arm64.APK', size:4, digest:null, notes:' 更新体验 '};
 const cdn = 'https://release-assets.githubusercontent.com/file.apk?signature=private';
+
+const android = {repo, platform:'android'};
+const tag = 'android-v1.0.4-5';
+const name = 'SmallHabits-1.0.4-5-arm64.apk';
+const direct = 'https://github.com/'+repo+'/releases/download/'+tag+'/'+name;
+const arm64 = {...asset, name, browser_download_url:direct};
+const stable = {...release, tag_name:tag, prerelease:false, assets:[arm64]};
+
+test('automatic pulls select a stable release for the app and use only the configured repository', async t => {
+  const ios = {...android,platform:'ios'};
+  const iphone = {...stable,id:10,tag_name:'ios-v7.0.1-8',assets:[],html_url:'https://private.example'};
+  const rows = [{...stable,draft:true},release,{...stable,prerelease:true},iphone,stable];
+  const calls = responses(t,resolve(rows),resolve(rows),resolve(rows),resolve([stable]),
+    resolve([{...iphone,tag_name:'v3.1.4'}]),resolve([]));
+  const a = await latestCandidate(android);
+  assert.equal(a.version,'1.0.4');
+  assert.equal(a.versionCode,5);
+  assert.equal(a.externalUrl,null);
+  assert.equal(a.assetId,42);
+  assert.deepEqual(a.asset,{tag,name,size:4,digest:asset.digest,notes:release.body});
+  assert.equal(a.key,(await latestCandidate(android)).key);
+  const b = await latestCandidate(ios);
+  assert.notEqual(a.key,b.key);
+  assert.equal(b.externalUrl,'https://github.com/'+repo+'/releases/tag/ios-v7.0.1-8');
+  assert.equal(b.version,'7.0.1');
+  assert.equal(b.versionCode,8);
+  assert.equal(b.asset,null);
+  assert.equal(await latestCandidate(ios),null);
+  const c = await latestCandidate({repo,platform:'macos'});
+  assert.equal(c.version,'3.1.4');
+  assert.equal(c.versionCode,null);
+  assert.equal(await latestCandidate(android),null);
+  assert(calls.every(c=>c.url === root + '?per_page=20&page=1' && !c.headers.has('authorization')));
+});
+
+test('select a unique ARM64 or universal package, ambiguous variants need manual import', async t => {
+  const other = {...asset,id:50,name:'App-x86_64.apk'};
+  const universal = {...asset,id:51,name:'App-universal.apk'};
+  const beta = {...asset,id:52,name:'App-Pro-arm64-v8a.apk'};
+  const options = [[other,arm64,universal],[universal,other],[other,asset],[arm64,beta],[asset]];
+  const calls = responses(t,...options.map(assets=>resolve([{...stable,assets}])),
+    resolve([{...stable,tag_name:'legacy',assets:[asset]}]));
+  const first = await latestCandidate(android);
+  assert.equal(first.assetId,arm64.id);
+  const second = await latestCandidate(android);
+  assert.equal(second.assetId,universal.id);
+  assert.notEqual(first.key,second.key);
+  for (let i=0;i<2;i++) await assert.rejects(latestCandidate(android),safe(409));
+  assert.equal((await latestCandidate(android)).asset.name,asset.name);
+  const legacy = await latestCandidate(android);
+  assert.equal(legacy.version,null);
+  assert.equal(legacy.versionCode,null);
+  assert.equal(calls.length,options.length+1);
+});
+
+test('unready, oversized or foreign GitHub assets cannot be imported automatically', async t => {
+  const cases = [
+    [{state:'starter'},409],[{state:null},409],[{digest:'sha256:bad'},409],[{digest:null},409],
+    [{size:0},413],[{size:64*1024*1024+1},413],
+    ...[direct+'?token=x',direct.replace('https:','http:'),direct.replace(repo,'another/repo'),
+      direct.replace('github.com','github.com.private.example'),direct.replace(tag,'ios-v1.0.4-5'),
+      direct.replace(name,'else.apk'),direct.replace(name,'%ZZ.apk')].map(browser_download_url=>[{browser_download_url},502])
+  ];
+  const calls = responses(t,...cases.map(([bad])=>resolve([{...stable,assets:[{...arm64,...bad}]}])));
+  for (const [,status] of cases) await assert.rejects(latestCandidate(android),safe(status));
+  assert(calls.every(c=>c.url === root + '?per_page=20&page=1'));
+});
+
+test('candidate download uses numeric REST id, checks stream length and keeps tokens off the CDN', async t => {
+  const calls = responses(t,resolve([stable]),redirect(cdn),new Response('data'),new Response('abc'));
+  const a = await latestCandidate(android,token);
+  assert(!JSON.stringify(a).includes(token));
+  const file = await downloadCandidate(android,a,token);
+  assert.equal(file.sha256,'a'.repeat(64));
+  assert.equal(file.notes,stable.body);
+  assert.equal(await new Response(file.body).text(),'data');
+  const wrongSize = await downloadCandidate(android,a);
+  await assert.rejects(new Response(wrongSize.body).text(),safe(502));
+  await assert.rejects(downloadCandidate(android,{...a,assetId:'../x'}),safe(400));
+  assert.deepEqual(calls.map(c=>c.url),[root+'?per_page=20&page=1',root+'/assets/42',cdn,root+'/assets/42']);
+  assert.deepEqual(calls.map(c=>c.headers.has('authorization')),[true,true,false,false]);
+});
+
+const limited = () => new Response(null,{status:429});
+const listing = 'https://github.com/'+repo+'/releases';
+const section = (id,badge='')=>'<section id="release-'+id+'"><a href="/'+repo+'/releases/tag/'+id+'">Release</a>'+
+  '<span>'+badge+'</span><div data-test-selector="body-content"><p>修复 &amp; 优化</p></div></section>';
+const assets = (id,filename,digest='')=>new Response('<ul><li><a href="/'+repo+'/releases/download/'+id+'/'+filename+'"></a>'+
+  '<clipboard-copy value="'+digest+'"></clipboard-copy></li></ul>');
+
+test('public quota fallback verifies release, exact CDN length and digest without leaking credentials',async t=>{
+  const calls=responses(t,limited(),new Response(section('android-v5.0.0-6','Pre-release')+section(tag)),
+    assets(tag,name,asset.digest),redirect(cdn),new Response(null,{headers:{'Content-Length':'4'}}),
+    redirect(cdn),new Response('data'));
+  const a=await latestCandidate(android);
+  assert.equal(a.tag,tag);
+  assert.equal(a.notes,'修复 & 优化');
+  assert.equal(a.asset.size,4);
+  assert.equal(a.asset.digest,asset.digest);
+  const file=await downloadCandidate(android,a);
+  assert.equal(await new Response(file.body).text(),'data');
+  assert.deepEqual(calls.map(c=>c.url),[root+'?per_page=20&page=1',listing,listing+'/expanded_assets/'+tag,direct,cdn,direct,cdn]);
+  assert.deepEqual(calls.map(c=>c.method),['GET','GET','GET','HEAD','HEAD','GET','GET']);
+  assert(calls.every(c=>c.credentials==='omit'&&!c.headers.has('authorization') && c.redirect==='manual'));
+});
+
+test('public fallback stops on missing digest, foreign redirect or authenticated API denial',async t=>{
+  const calls=responses(t,limited(),new Response(section(tag)),assets(tag,name),
+    limited(),new Response(section(tag)),assets(tag,name,asset.digest),redirect('https://untrusted.example/'),
+    limited(),resolve([stable]),limited(),redirect(cdn),new Response('data'));
+  await assert.rejects(latestCandidate(android),safe(409));
+  await assert.rejects(latestCandidate(android),safe(502));
+  await assert.rejects(latestCandidate(android,token),safe(429));
+  assert.equal(calls.length,8);
+  const candidate=await latestCandidate(android);
+  const file=await downloadCandidate(android,candidate);
+  assert.equal(await new Response(file.body).text(),'data');
+  assert.deepEqual(calls.slice(-3).map(c=>c.url),[root+'/assets/42',direct,cdn]);
+});
+
+test('shared repositories select the highest matching desktop version through both paths',async t=>{
+  const tags=['v1.0.14','v1.0.13','v1.0.12','windows-v1.0.13'];
+  const rows=tags.map((tag_name,i)=>({...stable,id:i+1,tag_name,
+    assets:[{name:i<2?'download.dmg':'setup.exe'}]}));
+  const page=tags.map(t=>section(t)).join('');
+  responses(t,resolve(rows),resolve(rows),limited(),new Response(page),assets(tags[0],'a.dmg'),
+    assets(tags[3],'a.exe'),limited(),new Response(page),assets(tags[0],'a.dmg'));
+  for (let i=0;i<2;i++) {
+    assert.equal((await latestCandidate({repo,platform:'windows'})).tag,tags[3]);
+    assert.equal((await latestCandidate({repo,platform:'macos'})).tag,tags[0]);
+  }
+});
 
 test('anonymous APK uses the configured repository and two encoded segments, with no cookies or auth', async t => {
   const calls = responses(t,redirect(cdn),new Response('data'),redirect(cdn),new Response('data'));

@@ -1,4 +1,4 @@
-import { normalizeRepo, listReleases, downloadApk, downloadPublicApk, GitHubError } from './github.mjs';
+import { normalizeRepo, listReleases, downloadApk, downloadPublicApk, latestCandidate, downloadCandidate, GitHubError } from './github.mjs';
 import { DurableObject } from 'cloudflare:workers';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
@@ -26,6 +26,10 @@ function check(ok, status, message) {
 }
 
 export default {
+  async scheduled(_controller, env) {
+    await env.RELEASES.getByName('android').syncEnabledApps();
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.protocol !== 'https:' && !['localhost','127.0.0.1'].includes(url.hostname)) {
@@ -80,7 +84,17 @@ const platforms = ['android','ios','macos','windows','linux','web','other'];
 const publicPath = slug => '/api/apps/' + slug;
 function appInfo(app, origin) {
   const {slug, name, platform, packageName, repo} = app;
-  return {slug, name, platform, packageName, repo, revision:app.uid, latestUrl:origin + publicPath(slug) + '/latest'};
+  const sync = app.syncResult ? JSON.parse(app.syncResult) : null;
+  return {slug, name, platform, packageName, repo, revision:app.uid,
+    autoSync:!!(repo && app.autoSync), sync, latestUrl:origin + publicPath(slug) + '/latest'};
+}
+function newerVersion(next, last) {
+  const old = last.split('.');
+  for (const [i,value] of next.split('.').entries()) {
+    const diff = BigInt(value) - BigInt(old[i]);
+    if (diff) return diff > 0n;
+  }
+  return false;
 }
 function describe(row, origin, prefix) {
   if (!row) return null;
@@ -107,9 +121,17 @@ export class ReleaseStore extends DurableObject {
     super(ctx, env);
     this.db = ctx.storage.sql;
     this.uploading = new Set();
+    this.syncing = new Set();
     this.failedLogins = new Map();
     if (!this.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='apps'")) {
       ctx.storage.transactionSync(()=>this.initialize());
+    }
+    if (!this.one("SELECT 1 FROM pragma_table_info('apps') WHERE name='autoSync'")) {
+      ctx.storage.transactionSync(()=>{
+        this.db.exec('ALTER TABLE apps ADD COLUMN autoSync INTEGER NOT NULL DEFAULT 1');
+        this.db.exec('ALTER TABLE apps ADD COLUMN syncResult TEXT');
+        this.db.exec('ALTER TABLE apps ADD COLUMN syncedKey TEXT');
+      });
     }
   }
 
@@ -140,6 +162,8 @@ export class ReleaseStore extends DurableObject {
     check(input.packageName == null || typeof input.packageName === 'string',400,'包名格式有误');
     const packageName = input.packageName?.trim() || '';
     const repo = normalizeRepo(input.repo ?? '');
+    check(input.autoSync === undefined || typeof input.autoSync === 'boolean',400,'自动拉取设置无效');
+    const autoSync = Number(!!repo && (input.autoSync ?? (existing?.repo ? !!existing.autoSync : true)));
     check(name && name.length <= 48 && !/[\x00-\x1f]/.test(name),400,'请填写 1–48 字的应用名称');
     check(typeof slug === 'string' && /^[a-z][a-z0-9-]{0,38}[a-z0-9]$/.test(slug),400,'应用标识需为 2–40 位小写字母、数字或中划线，以字母开头且不能以中划线结尾');
     check(platforms.includes(platform),400,'不支持该应用平台');
@@ -150,12 +174,76 @@ export class ReleaseStore extends DurableObject {
       if (existing.packageName !== packageName) {
         check(slug !== DEFAULT_APP && !this.one('SELECT 1 FROM builds WHERE slug=? AND size>0',slug),409,'此应用已绑定安装包，不能修改包名');
       }
-      this.db.exec('UPDATE apps SET name=?,packageName=?,repo=?,uid=? WHERE slug=?',name,packageName,repo,crypto.randomUUID(),slug);
+      const reset = existing.repo !== repo || existing.packageName !== packageName;
+      this.db.exec('UPDATE apps SET name=?,packageName=?,repo=?,uid=?,autoSync=?,syncResult=?,syncedKey=? WHERE slug=?',
+        name,packageName,repo,crypto.randomUUID(),autoSync,reset ? null : existing.syncResult,reset ? null : existing.syncedKey,slug);
     } else {
       check(!this.one('SELECT 1 FROM apps WHERE slug=?',slug),409,'应用标识已存在');
-      this.db.exec('INSERT INTO apps VALUES (?,?,?,?,?,?)',slug,name,platform,packageName,repo,crypto.randomUUID());
+      this.db.exec('INSERT INTO apps(slug,name,platform,packageName,repo,uid,autoSync) VALUES (?,?,?,?,?,?,?)',
+        slug,name,platform,packageName,repo,crypto.randomUUID(),autoSync);
     }
     return this.app(slug);
+  }
+
+  // Invoked by the Worker's scheduled handler over the internal DO binding only.
+  async syncEnabledApps() {
+    const rows = this.db.exec("SELECT slug FROM apps WHERE repo<>'' AND autoSync=1 ORDER BY rowid").toArray();
+    for (const {slug} of rows) {
+      const app = this.one('SELECT * FROM apps WHERE slug=?',slug);
+      if (!app?.repo || !app.autoSync || this.syncing.has(slug)) continue;
+      try { await this.pull(app); }
+      catch { /* The error is visible on this app. Continue with the next repository. */ }
+    }
+  }
+
+  lastBuild(slug) {
+    return this.one('SELECT version,versionCode FROM builds WHERE slug=? ORDER BY versionCode DESC LIMIT 1',slug);
+  }
+
+  async pull(app, request) {
+    const {slug} = app;
+    check(app.repo,400,'请先关联 GitHub 仓库');
+    check(!this.syncing.has(slug),409,'正在拉取此应用，请稍后刷新');
+    this.syncing.add(slug);
+    let candidate;
+    const ensureCurrent = () => {
+      if (request) check(this.loggedIn(request),401,'请重新登录');
+      check(this.app(slug).uid === app.uid,409,'应用设置已变更，请刷新后重试');
+    };
+    const record = (status,message,release) => {
+      const sync = {status,message,tag:candidate?.tag || '',checkedAt:new Date().toISOString()};
+      const key = status === 'imported' || status === 'current' ? candidate.key : app.syncedKey;
+      this.db.exec('UPDATE apps SET syncResult=?, syncedKey=? WHERE slug=? AND uid=?',JSON.stringify(sync),key,slug,app.uid);
+      return {sync,release};
+    };
+    try {
+      candidate = await latestCandidate(app);
+      ensureCurrent();
+      if (!candidate) return record('empty','暂无匹配的正式版本');
+      const {version,versionCode,externalUrl,notes,asset} = candidate;
+      const last = this.lastBuild(slug);
+      const current = () => record('current','暂无新版本');
+      // Do not resurrect a deliberately deleted draft on the next timer tick.
+      if (!request && app.syncedKey === candidate.key) return current();
+      if (versionCode && last && versionCode <= last.versionCode) return current();
+      let release;
+      if (asset) {
+        const digest = asset.digest.slice(7).toLowerCase();
+        if (this.one('SELECT 1 FROM builds WHERE slug=? AND sha256=?',slug,digest)) return current();
+        const file = await downloadCandidate(app,candidate);
+        release = await this.upload(app,null,request,file,candidate);
+        if (!release) return current();
+      } else {
+        if (!versionCode && last && !newerVersion(version,last.version)) return current();
+        release = this.createBuild(app,{version,versionCode:versionCode ?? (last?.versionCode ?? 0)+1,
+          externalUrl,notes:notes || '更新至 '+version});
+      }
+      return record('imported','已导入 '+release.version+' 草稿',release);
+    } catch (error) {
+      const known = error instanceof GitHubError || error instanceof Problem;
+      record('error', known ? error.message : '拉取失败，请稍后再试');
+      throw error;
+    } finally { this.syncing.delete(slug); }
   }
 
   createBuild(app, fields, id=crypto.randomUUID(), size=0, digest=null) {
@@ -259,6 +347,10 @@ export class ReleaseStore extends DurableObject {
       return json({ok:true});
     }
 
+    if (method === 'POST' && scoped && resource === '/sync') {
+      const {sync,release} = await this.pull(app,request);
+      return json({app:appInfo(this.app(slug),origin),sync,release:describe(release,origin)});
+    }
     if (method === 'POST' && scoped && (resource === '/github' || resource === '/import')) {
       check(app.repo,400,'请先关联 GitHub 仓库');
       if (resource === '/github') {
@@ -323,7 +415,7 @@ export class ReleaseStore extends DurableObject {
     return json({release:describe(this.one('SELECT * FROM builds WHERE slug=? AND id=?',slug,id),origin,prefix)});
   }
 
-  async upload(app, row, request, file) {
+  async upload(app, row, request, file, candidate) {
     const {body,size} = file;
     check(body && Number.isInteger(size) && size > 0 && size <= MAX,413,'请选择不超过 64 MiB 的 APK');
     const id = row?.id || crypto.randomUUID();
@@ -357,9 +449,17 @@ export class ReleaseStore extends DurableObject {
       check(current.uid === app.uid && current.packageName === app.packageName && (row || current.repo === app.repo),
         409,'应用设置已变更，请刷新重试');
       check(meta.packageName === app.packageName,422,'安装包与当前应用包名不一致');
-      check(this.loggedIn(request),401,'登录已过期，请重新上传');
+      check(request ? this.loggedIn(request) : candidate && current.autoSync,401,'登录已过期，请重新上传');
       const checksum = digest.digest('hex');
       check(!file.sha256 || checksum === file.sha256,422,'GitHub 安装包摘要不一致');
+      if (candidate) {
+        check((!candidate.version || candidate.version === meta.version) &&
+          (!candidate.versionCode || candidate.versionCode === meta.versionCode),422,'GitHub 标签与 APK 版本不一致');
+        if (meta.versionCode <= (this.lastBuild(app.slug)?.versionCode ?? 0)) {
+          this.db.exec('DELETE FROM parts WHERE id=?',id);
+          return null;
+        }
+      }
       if (!row) return this.createBuild(app,{...meta,notes:file.notes?.trim() || '更新至 '+meta.version},id,size,checksum);
       check(row.version === meta.version && row.versionCode === meta.versionCode,422,'版本或构建号与 APK 不一致');
       this.db.exec('UPDATE builds SET size=?, sha256=? WHERE slug=? AND id=?',size,checksum,app.slug,id);

@@ -56,7 +56,11 @@ async function client(t, config) {
     assert.equal(response.status,200);
     return (await response.json()).release;
   };
-  return {send,admin,latest,upgrade:()=>mf.setOptions(options())};
+  const scheduled = async () => {
+    const result = await (await mf.getWorker()).scheduled({cron:'17 * * * *'});
+    assert.equal(result.outcome,'ok');
+  };
+  return {send,admin,latest,scheduled,upgrade:()=>mf.setOptions(options())};
 }
 
 test('admin requires a scoped session, same-origin mutations and logout revocation',async t=>{
@@ -353,6 +357,207 @@ test('public GitHub selections skip Worker API calls and import only the configu
   assert.equal(release.sha256,hash(apk));
   assert.equal(await latest('reader'),null);
   await expectFile(await send(release.downloadUrl),apk);
+});
+
+const releaseApi = repo=>'https://api.github.com/repos/'+repo+'/releases';
+const syncPath = 'apps/reader/sync';
+const readerApk = fields => zip(axml({pkg:reader.packageName,name:'1.2.3',code:7,...fields}));
+function githubRow(tag, file, id=42) {
+  return {
+    id,tag_name:tag,draft:false,prerelease:false,body:' 改进阅读体验 ',
+    assets:file ? [{id:id+1,name:'app-arm64.apk',size:file.length,state:'uploaded',digest:'sha256:'+hash(file)}] : [],
+  };
+}
+
+test('pulls require a session and current revision and never overwrite or publish a draft', async t=>{
+  const apk = readerApk();
+  const base = releaseApi(reader.repo), calls=[];
+  const candidate = githubRow('android-v1.2.3-7',apk);
+  let rows=[{...candidate,draft:true},{...candidate,prerelease:true}];
+  const {admin,send,latest}=await client(t,{outboundService:async req=>{
+    calls.push([req.url,req.headers.get('authorization')]);
+    if (req.url===base+'?per_page=20&page=1') return Response.json(rows);
+    if (req.url===base+'/assets/43') return new Response(apk);
+    return new Response(null,{status:404});
+  }});
+  await admin(syncPath,'POST',{},401);
+  await admin('login','POST',{key});
+  const {app}=await admin('apps','POST',reader,201);
+  assert.equal(app.autoSync,true);
+  assert.equal(app.sync,null);
+  await admin(syncPath,'POST',{},409,{'X-App-Revision':'expired'});
+  await admin(syncPath,'POST',{},403,{origin:'https://other.example.org'});
+  assert.equal(calls.length,0);
+  const builds=scoped(reader.slug);
+  const active=(await admin(builds,'POST',initial,201)).release;
+  await admin(builds+'/'+active.id+'/apk','PUT',readerApk({code:1,name:initial.version}));
+  await admin(builds+'/'+active.id+'/publish','POST',{currentId:null});
+  assert.equal((await admin(syncPath,'POST',{})).sync.status,'empty');
+  rows.push(candidate);
+  const {sync,app:updated,release}=await admin(syncPath,'POST',{});
+  assert.equal(sync.status,'imported');
+  assert.equal(sync.tag,candidate.tag_name);
+  assert.ok(Number.isFinite(Date.parse(sync.checkedAt)));
+  assert.ok(sync.message);
+  assert.deepEqual(updated.sync,sync);
+  assert.equal(release.status,'draft');
+  assert.equal(release.version,'1.2.3');
+  assert.equal(release.versionCode,7);
+  assert.equal(release.sha256,hash(apk));
+  assert.equal(release.notes,candidate.body.trim());
+  assert.equal((await send(release.downloadUrl,'GET',undefined,false)).status,404);
+  await expectFile(await send(release.downloadUrl),apk);
+  assert.equal((await admin(syncPath,'POST',{})).sync.status,'current');
+  rows=[githubRow('android-v1.2.2-6',readerApk({name:'1.2.2',code:6}),80)];
+  assert.equal((await admin(syncPath,'POST',{})).sync.status,'current');
+  assert.equal(calls.filter(([url])=>url.includes('/assets/')).length,1);
+  assert(calls.every(([,header])=>header===null));
+  assert.deepEqual((await admin(builds)).releases.map(r=>r.id),[release.id,active.id]);
+  assert.equal((await latest(reader.slug)).id,active.id);
+  assert.equal(await latest(),null);
+  await admin('apps/reader','PUT',{...reader,repo:'demo/Books'});
+  assert.equal((await admin(builds)).app.sync,null);
+  assert.equal((await latest(reader.slug)).id,active.id);
+});
+
+test('concurrent pulls are rejected and changing repos invalidates the pending download',async t=>{
+  const started=Promise.withResolvers(), resume=Promise.withResolvers();
+  const apk=readerApk();
+  const {admin,latest}=await client(t,{outboundService:async req=>{
+    if (req.url.includes('/assets/')) {
+      started.resolve();
+      await resume.promise;
+      return new Response(apk);
+    }
+    return Response.json([githubRow('v1.2.3',apk)]);
+  }});
+  await admin('login','POST',{key});
+  await admin('apps','POST',reader,201);
+  const pending=admin(syncPath,'POST',{},409);
+  await started.promise;
+  try {
+    await admin(syncPath,'POST',{},409);
+    await admin('apps/reader','PUT',{...reader,repo:'demo/Updated'});
+  } finally {
+    resume.resolve();
+  }
+  await pending;
+  const {app,releases}=await admin(scoped(reader.slug));
+  assert.equal(app.sync,null);
+  assert.deepEqual(releases,[]);
+  assert.equal(await latest(reader.slug),null);
+});
+
+test('automatic checks do not restore a deleted draft, an explicit pull can restore it',async t=>{
+  const apk=readerApk();
+  const {admin,scheduled}=await client(t,{outboundService:async req=>{
+    if (!req.url.startsWith(releaseApi(reader.repo))) return Response.json([]);
+    if (req.url.includes('/assets/')) return new Response(apk);
+    return Response.json([githubRow('v1.2.3',apk)]);
+  }});
+  await admin('login','POST',{key});
+  await admin('apps','POST',reader,201);
+  await scheduled();
+  const builds=scoped(reader.slug);
+  const {releases:[draft]}=await admin(builds);
+  assert.equal(draft.status,'draft');
+  await admin(builds+'/'+draft.id,'DELETE');
+  await scheduled();
+  assert.deepEqual((await admin(builds)).releases,[]);
+  assert.equal((await admin(syncPath,'POST',{})).sync.status,'imported');
+});
+
+test('Android pull rejects mismatched package, version, build or digest, then retries cleanly',async t=>{
+  const base=releaseApi(reader.repo);
+  let file,remote;
+  const {admin,latest}=await client(t,{outboundService:async req=>{
+    if (req.url===base+'?per_page=20&page=1') return Response.json([remote]);
+    if (req.url===base+'/assets/43') return new Response(file);
+    return new Response(null,{status:404});
+  }});
+  await admin('login','POST',{key});
+  await admin('apps','POST',reader,201);
+  for (const mismatch of [{pkg:'com.other.app'},{name:'1.2.4'},{code:8},null]) {
+    file=readerApk(mismatch);
+    remote=githubRow('android-v1.2.3-7',file);
+    if (!mismatch) remote.assets[0].digest='sha256:'+'0'.repeat(64);
+    const result=await admin(syncPath,'POST',{},422);
+    assert.ok(result.error);
+    const state=await admin(scoped(reader.slug));
+    assert.deepEqual(state.releases,[]);
+    assert.equal(state.app.sync.status,'error');
+    assert.equal(await latest(reader.slug),null);
+  }
+  remote=githubRow('android-v1.2.3-7',file);
+  assert.equal((await admin(syncPath,'POST',{})).sync.status,'imported');
+});
+
+test('cron pulls each enabled repository independently and assigns a missing external build number once',async t=>{
+  const repo='demo/ReaderDesktop', calls=[];
+  const {admin,latest,scheduled}=await client(t,{outboundService:async req=>{
+    calls.push(req.url);
+    if (req.url.startsWith(releaseApi('winjayzwj/Xingzhi')+'?')) return new Response(null,{status:429});
+    if (req.url.startsWith(releaseApi(repo)+'?')) return Response.json([
+      githubRow('android-v1.0.4-5'),githubRow('v1.1.0'),
+    ]);
+    return Response.json([]);
+  }});
+  await admin('login','POST',{key});
+  const desktop={platform:'windows',slug:'desktop',name:'阅读桌面版',repo};
+  const builds=scoped(desktop.slug);
+  await admin('apps','POST',desktop,201);
+  await admin(builds,'POST',{...initial,versionCode:17,externalUrl:'https://example.org/release'},201);
+  const paused=(await admin('apps','POST',{...reader,autoSync:false},201)).app;
+  const local=(await admin('apps','POST',{...desktop,slug:'local',repo:''},201)).app;
+  assert.equal(paused.autoSync,false);
+  assert.equal(local.autoSync,false);
+  await scheduled();
+  const all=(await admin('apps')).apps;
+  assert.equal(all.find(a=>a.slug===defaultApp).sync.status,'error');
+  assert.equal(all.find(a=>a.slug===desktop.slug).sync.status,'imported');
+  assert.deepEqual(calls.sort(),[
+    'https://github.com/winjayzwj/Xingzhi/releases',
+    ...['winjayzwj/Xingzhi',repo].map(r=>releaseApi(r)+'?per_page=20&page=1'),
+  ].sort());
+  const [draft]=(await admin(builds)).releases;
+  assert.equal(draft.status,'draft');
+  assert.equal(draft.version,'1.1.0');
+  assert.equal(draft.versionCode,18);
+  assert.equal(draft.downloadUrl,'https://github.com/'+repo+'/releases/tag/v1.1.0');
+  assert.equal(await latest(desktop.slug),null);
+  assert.equal((await admin('apps/desktop/sync','POST',{})).sync.status,'current');
+  assert.deepEqual((await admin(builds)).releases.map(r=>r.versionCode),[18,17]);
+  assert.equal((await admin(syncPath,'POST',{})).sync.status,'empty');
+  assert(calls.at(-1).startsWith(releaseApi(reader.repo)+'?'));
+  await admin('apps/local/sync','POST',{},400);
+});
+
+test('scheduled Android pulls work without an admin cookie and cannot reuse a previous repository',async t=>{
+  const apk=readerApk(), calls=[];
+  const {admin,send,latest,scheduled}=await client(t,{outboundService:async req=>{
+    calls.push(req.url);
+    const repo=releaseApi('demo/Books');
+    if (req.url===repo+'?per_page=20&page=1') return Response.json([githubRow('v1.2.3',apk)]);
+    if (req.url===repo+'/assets/43') return new Response(apk);
+    return Response.json([]);
+  }});
+  await admin('login','POST',{key});
+  const {app}=await admin('apps','POST',reader,201);
+  await admin('apps/reader','PUT',{...reader,repo:'demo/Books'});
+  await admin(syncPath,'POST',{},409,{'X-App-Revision':app.revision});
+  await scheduled();
+  assert(!calls.some(url=>url.startsWith(releaseApi(reader.repo))));
+  assert.equal(calls.filter(url=>url.endsWith('/assets/43')).length,1);
+  const {app:current,releases}=await admin(scoped(reader.slug));
+  assert.equal(current.sync.status,'imported');
+  assert.equal(releases.length,1);
+  assert.equal(releases[0].status,'draft');
+  assert.equal(releases[0].versionCode,7);
+  assert.equal(releases[0].sha256,hash(apk));
+  assert.equal(await latest(reader.slug),null);
+  await admin('logout','POST',{});
+  await admin(syncPath,'POST',{},401);
+  assert.equal((await send('/api/apps/reader/sync','POST',{},false)).status,404);
 });
 
 test('external distributions publish only HTTPS links without APKs',async t=>{

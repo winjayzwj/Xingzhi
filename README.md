@@ -52,7 +52,7 @@ Android 沿用应用 ID `com.winjay.xingzhi`，安装包面向 ARM64 手机。1.
 
 ### 版本更新
 
-小习惯 Android 1.0.3（构建 4）起，打开「我的」会静默检查更新。有新版时，「检查更新」右侧显示绿色图标。自动检查不会弹窗，同一次使用期间两次自动检查至少间隔 15 分钟。随时可以点「检查更新」手动刷新，查看更新说明。确认「前往下载」后才打开浏览器。当前版本号在「关于小习惯」中查看。
+小习惯 Android 1.0.3（构建 4）起，打开「我的」会静默检查更新。有新版时，「检查更新」右侧显示绿色图标。自动检查不会弹窗，同一次使用期间两次自动检查至少间隔 15 分钟。随时可以点「检查更新」手动刷新，查看更新说明。从公开版 1.0.6 起，点「立即更新」后由应用下载、核验并启动系统安装。首次可能需要允许安装此来源的应用，返回后会继续安装。当前版本号在「关于小习惯」中查看。
 
 手机优先查询 [GitHub 正式版](https://github.com/winjayzwj/Xingzhi/releases)。没有比本机更新的合格安装包、网络故障或请求被限流时，再查询 Cloudflare 版本中心。构建号在手机本地比较，检查不上传习惯、打卡或备份。1.0.2 仍优先查 Cloudflare，需要手动点「检查更新」。没有更新入口或无法连接旧入口的用户可手动覆盖安装一次兼容签名的新版。
 
@@ -66,10 +66,10 @@ Android 沿用应用 ID `com.winjay.xingzhi`，安装包面向 ARM64 手机。1.
 flutter pub get
 flutter analyze
 flutter test
-flutter build apk --release --target-platform android-arm64 --build-name=1.0.4 --build-number=5
+flutter build apk --release --target-platform android-arm64 --build-name=1.0.6 --build-number=7
 ```
 
-在已配置签名的发版 Mac 上，从项目根目录接着运行 `bash tool/sign_android_release.sh 1.0.4 5`。只发布 `build/app/outputs/flutter-apk/SmallHabits-1.0.4-5-arm64.apk`。Gradle 默认生成的 `app-release.apk` 是调试签名的中间文件。详见[签名和校验步骤](updates/DEPLOYMENT.md#build)。
+在已配置签名的发版 Mac 上，从项目根目录接着运行 `bash tool/sign_android_release.sh 1.0.6 7`。只发布 `build/app/outputs/flutter-apk/SmallHabits-1.0.6-7-arm64.apk`。Gradle 默认生成的 `app-release.apk` 是调试签名的中间文件。详见[签名和校验步骤](updates/DEPLOYMENT.md#build)。
 
 不具备移动端工具链时，可先运行 `flutter build bundle --debug` 检查 Dart 编译与资源打包。它生成 Flutter 资源包，不能直接安装到手机。
 

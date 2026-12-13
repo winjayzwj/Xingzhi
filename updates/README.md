@@ -11,6 +11,12 @@
 3. 点「更新接口」可查看当前应用的公开地址。将它接入对应客户端。按 `versionCode` 判断有无新版本，只允许可信的 HTTPS 下载地址，向用户展示更新说明并在确认后打开。服务端不主动推送通知。
 4. Android 支持上传 APK。iOS、macOS、Windows、Linux、Web 和其他平台使用 HTTPS 安装包、商店或发布页链接。发布后链接会公开，请勿放入凭据或限时私密地址。撤回不会删除第三方托管的文件，也不会操作应用商店。
 
+## 自动拉取和手动拉取
+
+选中应用后，在仓库名旁点「拉取更新」。关联公开仓库后默认每小时自动检查，在「应用设置」可单独关闭。关闭后仍可手动拉取。上次检查时间及结果随应用切换。
+
+服务只把匹配平台的正式版保存为草稿，保留现有线上版本。没有新版时不会重复创建。私有仓库、预发布、多套候选安装包请用下方手动导入。
+
 ## 从 GitHub 导入
 
 - 选择应用后点「从 GitHub 导入 → 读取版本」。公开仓库默认由浏览器直接访问 [GitHub REST API](https://docs.github.com/en/rest/using-the-rest-api/using-cors-and-jsonp-to-make-cross-origin-requests)。如果网络不通或匿名请求被限流，可改用只读令牌或手动新建版本。
@@ -24,7 +30,7 @@
 
 手机优先查询 [winjayzwj/Xingzhi 最近 10 条 Release](https://api.github.com/repos/winjayzwj/Xingzhi/releases?per_page=10)，采用合格正式版中构建号最高且高于本机的版本。若没有这样的版本，或 GitHub 请求遇到网络故障、限流，再查 Cloudflare Pages。Pages 仅在网络、超时、TLS 故障或 5xx 时改查旧 Workers。1.0.2 需手动查询，顺序仍为 Pages、旧 Workers、GitHub。后台更换仓库只影响导入，手机的 GitHub 仓库固定，其他应用需自行接入。
 
-仅分发获准公开并使用正式签名的 APK。两个渠道应使用同一份文件，例如标签 `android-v1.0.4-5`、附件名 `SmallHabits-1.0.4-5-arm64.apk`。GitHub 和后台分别控制发布与撤回，详情见[发布与校验](DEPLOYMENT.md#github-backup)和[撤回与修复](DEPLOYMENT.md#rollback)。
+仅分发获准公开并使用正式签名的 APK。两个渠道应使用同一份文件，例如标签 `android-v1.0.6-7`、附件名 `SmallHabits-1.0.6-7-arm64.apk`。GitHub 和后台分别控制发布与撤回，详情见[发布与校验](DEPLOYMENT.md#github-backup)和[撤回与修复](DEPLOYMENT.md#rollback)。
 
 ## 发布一次 Android 更新
 
@@ -33,15 +39,15 @@
 
 ```sh
 flutter pub get
-flutter build apk --release --target-platform android-arm64 --build-name=1.0.4 --build-number=5
-bash tool/sign_android_release.sh 1.0.4 5
-apk=build/app/outputs/flutter-apk/SmallHabits-1.0.4-5-arm64.apk
+flutter build apk --release --target-platform android-arm64 --build-name=1.0.6 --build-number=7
+bash tool/sign_android_release.sh 1.0.6 7
+apk=build/app/outputs/flutter-apk/SmallHabits-1.0.6-7-arm64.apk
 apksigner verify --print-certs "$apk"
 aapt dump badging "$apk" | grep -E '^package:|^native-code:'
 shasum -a 256 "$apk"
 ```
 
-3. 只上传签名脚本生成的 `SmallHabits-1.0.4-5-arm64.apk`。Gradle 输出的 `app-release.apk` 是调试签名的中间文件。按[发版手册](DEPLOYMENT.md#build)核对签名链、包名、版本号、构建号和 ARM64 架构，在测试机验证覆盖安装和数据保留。
+3. 只上传签名脚本生成的 `SmallHabits-1.0.6-7-arm64.apk`。Gradle 输出的 `app-release.apk` 是调试签名的中间文件。按[发版手册](DEPLOYMENT.md#build)核对签名链、包名、版本号、构建号和 ARM64 架构，在测试机验证覆盖安装和数据保留。
 4. 登录后台，点「新建版本」，填写应用版本、构建号和更新说明。可以先保存草稿再上传，单个 APK 最大 64 MiB。服务端解析 APK 清单，检查当前应用的包名（小习惯为 `com.winjay.xingzhi`）和两个版本字段，计算整个文件的 SHA-256。请在详情里核对本地文件摘要。后台没有替你验证 APK 签名证书或安装资格。
 5. 草稿仅管理员可下载，已上传的构建不可覆盖。填错可删除草稿后重建。点「发布」并确认才对外开放下载。新版本上线后，上一版自动归档，之前的公开链接停止提供安装包。
 6. 「撤回」只会暂停当前应用在版本中心的分发，GitHub 需另行撤回。归档版本可「恢复发布」。Android 只向构建号较低的设备提示更新。若要修复已经装上问题版本的设备，应重新构建一个更高构建号的修复版。
@@ -51,7 +57,7 @@ shasum -a 256 "$apk"
 - 公开接口 `GET /api/apps/{slug}/latest` 只返回该应用当前发布的版本。小习惯的[通用地址](https://releases.winjayzwj.workers.dev/api/apps/xiaoxiguan/latest)和旧客户端读取同一份数据。Android 下载地址为 `/api/apps/{slug}/download/{id}`。其他平台的 `downloadUrl` 指向管理员填写的外部链接，`size` 为 0，`sha256` 为 null。
 - 小习惯查询 Cloudflare 时，从 1.0.2 起优先使用 [Pages 只读接口](https://xingzhi-releases-winjayzwj.pages.dev/api/apps/xiaoxiguan/latest)。它和 Workers 读取同一份版本数据，部署配置与验收见[操作手册](DEPLOYMENT.md#cloudflare)。
 - 为小习惯保留的 [GET /api/android/latest](https://xiaoxiguan.winjayzwj.workers.dev/api/android/latest) 在没有线上版本时返回 `{"release":null}`。有版本时返回版本号、构建号、更新说明、字节数、SHA-256、发布时间和同源下载链接。
-- 下载接口 `GET /api/android/download/{id}` 支持 HEAD 和单段 Range。客户端仅在用户确认后核对 HTTPS 主机、下载路径、长度和 ETag，再打开系统浏览器。不会请求后台安装权限。浏览器接手后的文件完整性与签名由安装流程负责。
+- 下载接口 `GET /api/android/download/{id}` 支持 HEAD 和单段 Range。小习惯 1.0.6 起在应用内下载并核对 SHA-256、包名、版本及签名。首次可能需要授权当前安装来源，安装时按系统提示确认。
 - 管理 API 只接受登录会话。写请求校验同源 Origin 和自定义请求头。会话最长 12 小时，退出后立即失效。发布或撤回时会核对操作开始时的线上版本 ID，拒绝过时请求。
 - Worker 使用一个 SQLite Durable Object 记录版本、登录会话和每块 1 MiB 的安装包。还在上传或没有通过检查的文件不对外开放。每个应用最多只有一个版本可处于线上状态，切换通过本地事务完成。归档安装包占用存储以便回滚，当前不自动清理。请保留独立的构建归档并留意 [Cloudflare 存储与请求限额](https://developers.cloudflare.com/durable-objects/platform/limits/)。
 

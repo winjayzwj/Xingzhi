@@ -62,6 +62,7 @@ input, textarea, select {
   background: white; caret-color: var(--blue);
 }
 input, select { min-height: 3rem; }
+select { height: max(3rem, 3em); }
 select:not(:disabled) { cursor: pointer; }
 input:read-only:not([type="file"]), select:disabled { background: #f5f8fc; color: var(--muted); cursor: default; opacity: 1; }
 textarea { resize: vertical; min-height: 5rem; max-height: 40vh; }
@@ -127,14 +128,28 @@ nav h2 { font-size: var(--sm); color: var(--muted); font-weight: 500; margin: .6
   display: inline-block; vertical-align: middle; font-size: var(--sm); color: var(--muted); background: #eaf0f8;
   padding: .2rem .6rem; border-radius: .6rem; margin-left: .7rem; font-weight: 500; letter-spacing: normal;
 }
-.meta { display: flex; flex-wrap: wrap; column-gap: 1.25rem; margin-top: .2rem; }
+.meta { display: flex; align-items: center; flex-wrap: wrap; column-gap: 1.25rem; }
 .meta :is(a,button) { color: var(--muted); white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .meta :is(a,button):hover { color: var(--deep); }
+.repository { gap: .3rem .8rem; margin-block: .45rem .35rem; }
+#repo { min-width: 0; }
+#no-repo, #sync-summary { font-size: var(--sm); color: var(--muted); }
+#pull { padding-inline: .7rem; background: #e3eeff; color: var(--deep); white-space: nowrap; }
+#pull:hover { background: #d6e6ff; }
+#pull[aria-disabled=true] { cursor: progress; }
+#sync-summary { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: .65rem; }
+#sync-time { color: var(--muted); white-space: nowrap; }
+#sync-result { text-wrap: pretty; }
+#sync-result[data-state=error] { color: var(--red); }
+#sync-result[data-state=imported] { color: #087551; }
+#settings-form #sync-option label { display: flex; align-items: center; gap: .6rem; min-height: 2.75rem; margin-block: .55rem 0; cursor: pointer; }
+#auto-sync { width: 1.15rem; height: 1.15rem; min-height: 0; margin: 0; accent-color: var(--blue); cursor: pointer; }
+#sync-hint { margin-top: 0; padding-inline-start: 1.75rem; }
 
 /* Keep the artwork behind the controls and out of the focus order. */
 .sky {
   position: relative; isolation: isolate; overflow: hidden;
-  background: radial-gradient(ellipse at 76% 100%, #f3f8ff, transparent 65%), linear-gradient(120deg, #e3efff, #c1dbff);
+  background: radial-gradient(ellipse at 76% 100%, #f3f8ff, #d4e6ff 52%, #c8dffe 68%, #e3efff);
 }
 .sky::before, .sky::after {
   content: ""; position: absolute; z-index: -1;

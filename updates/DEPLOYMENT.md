@@ -30,9 +30,9 @@
 <a id="build"></a>
 ## 2. 准备 Android 安装包
 
-先查看「版本记录」和 GitHub 的构建号，包括草稿和归档。新构建号应大于两个渠道的历史最大值。下面以 **1.0.4、构建号 5** 为示例，发下一版时同步替换命令、标签和文件名中的版本号与构建号。
+先查看「版本记录」和 GitHub 的构建号，包括草稿和归档。新构建号应大于两个渠道的历史最大值。下面以 **1.0.6、构建号 7** 为示例，发下一版时同步替换命令、标签和文件名中的版本号与构建号。
 
-> [Gradle](../android/app/build.gradle.kts) 生成的 `app-release.apk` 是调试签名的中间文件，不能直接发布。只上传[签名脚本](../tool/sign_android_release.sh)生成并通过校验的 `SmallHabits-1.0.4-5-arm64.apk`。在仓库外安全备份新旧密钥与证书轮换记录。
+> [Gradle](../android/app/build.gradle.kts) 生成的 `app-release.apk` 是调试签名的中间文件，不能直接发布。只上传[签名脚本](../tool/sign_android_release.sh)生成并通过校验的 `SmallHabits-1.0.6-7-arm64.apk`。在仓库外安全备份新旧密钥与证书轮换记录。
 
 在已配置密钥的发版 Mac 上，从项目根目录执行。按实际安装版本调整 Android SDK Build Tools 路径。
 
@@ -40,16 +40,16 @@
 sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export PATH="$sdk/build-tools/36.0.0:$sdk/platform-tools:$PATH"
 flutter pub get
-flutter build apk --release --target-platform android-arm64 --build-name=1.0.4 --build-number=5
-bash tool/sign_android_release.sh 1.0.4 5
-apk=build/app/outputs/flutter-apk/SmallHabits-1.0.4-5-arm64.apk
+flutter build apk --release --target-platform android-arm64 --build-name=1.0.6 --build-number=7
+bash tool/sign_android_release.sh 1.0.6 7
+apk=build/app/outputs/flutter-apk/SmallHabits-1.0.6-7-arm64.apk
 aapt dump badging "$apk" | grep -E '^package:|^native-code:'
 apksigner verify --print-certs "$apk"
 apksigner lineage --in "$apk" --print-certs
 shasum -a 256 "$apk"
 ```
 
-- **证书 SHA-256** 用于核对签名身份。从 1.0.4 起，Android 9 及以上通过 v3 轮换至专用正式证书，Android 7 至 8.1 继续使用原证书的 v2 签名。首次轮换时，核对 `lineage` 输出中的原证书和新证书，并确认原证书的 `Has installed data capability` 为 `true`。后续更新沿用此证书链和轮换起点 API 28。参见 [Android apksigner](https://developer.android.com/tools/apksigner)。
+- **证书 SHA-256** 用于核对签名身份。从 1.0.4 起，Android 9 及以上通过 v3 轮换至专用正式证书，Android 7 至 8.1 继续使用原证书的 v2 签名。首次轮换时，核对 `lineage` 输出中的原证书和新证书，并确认原证书的 `Has installed data capability` 和 `Has permission capability` 均为 `true`。后续更新沿用此证书链和轮换起点 API 28。参见 [Android apksigner](https://developer.android.com/tools/apksigner)。
 - **文件 SHA-256** 用于核对上传前后的文件内容。用 `shasum` 输出与后台「详情」中的摘要比较。
 - 备份测试机数据后，用 `adb devices -l` 确认设备，再用 `adb -s 设备序列号 install -r "$apk"` 覆盖安装。核对启动、版本和已有数据。若签名冲突，保留原应用，找回兼容签名再构建。[ADB 安装参数](https://developer.android.com/tools/adb)
 
@@ -58,9 +58,18 @@ shasum -a 256 "$apk"
 
 在页面标题处确认应用名、平台和仓库。以下任选一条路径，结果都会先进入草稿。
 
+### 一键拉取和定时检查
+
+1. 在「应用设置」中填写公开仓库，勾选「自动拉取」并保存。首次关联默认开启。主 Worker 每小时第 17 分钟检查各应用，页面可以关闭。单个仓库失败不影响其他应用。关闭自动拉取后仍可手动操作。
+2. 选中应用点「拉取更新」，查看本次结果和版本记录。该按钮仅访问当前应用设置中的仓库，不能指定外部下载地址。未绑定仓库时会打开设置。
+3. 系统跳过草稿和预发布。Android 选择合适的 APK，核对文件大小、SHA-256、包名及版本信息。遇到多套同架构安装包时请手动选取。其他平台从三段式标签读取版本，保存 GitHub Release 链接。没有明确构建号时，只为更高的版本分配下一个构建号。多平台仓库推荐使用 `windows-v1.2.3`、`macos-v1.2.3` 等标签。
+4. 新版本只进入草稿。在「详情」核对后再点「发布」。同一版本不会重复导入。删除自动导入的草稿后，定时任务不会立刻重新创建，可点「拉取更新」重新导入。私有仓库使用下方手动导入，定时任务不保存访问令牌。
+
+自动拉取使用 GitHub 的公开接口，最多选取 20 个正式版。匿名接口限流或拒绝访问时，会尝试从该仓库的公开 Releases 页面核对最近 5 条记录。页面结构变化、附件缺少摘要或下载不完整时，先检查「上次检查」旁的结果，再用「从 GitHub 导入」手动选择。失败不会替换线上版本。
+
 ### 本地 APK
 
-1. 点「新建版本」，填版本号、构建号、更新说明。版本号使用三段数字，如 `1.0.4`，最长 32 个字符。构建号为 1–2100000000 的整数。同一应用内不能重复。更新说明必填，最多 2000 字。
+1. 点「新建版本」，填版本号、构建号、更新说明。版本号使用三段数字，如 `1.0.6`，最长 32 个字符。构建号为 1–2100000000 的整数。同一应用内不能重复。更新说明必填，最多 2000 字。
 2. 点「选择 APK 文件 → 保存并上传」。单个 APK 最大 64 MiB，包名、版本号、构建号必须与表单和应用配置一致。请上传可独立安装的 APK。
 3. 也可以先点「保存草稿」，稍后在该行点「上传 → 选择 APK 文件 → 上传安装包」。如果传输中断，先刷新查找已有草稿，避免重复创建相同构建号。
 
@@ -78,10 +87,10 @@ shasum -a 256 "$apk"
 
 小习惯 Android 客户端固定从公开仓库 [winjayzwj/Xingzhi](https://github.com/winjayzwj/Xingzhi/releases) 读取 GitHub 版本。在后台更换导入仓库不会改变手机里的查询地址。其他应用需要在各自客户端接入。
 
-| 以 1.0.4、构建号 5 为例 | 要求 |
+| 以 1.0.6、构建号 7 为例 | 要求 |
 | --- | --- |
-| 标签 `android-v1.0.4-5` | 将版本号和构建号换成 APK 清单中的值 |
-| 附件 `SmallHabits-1.0.4-5-arm64.apk` | 文件名区分大小写，单个文件不超过 64 MiB |
+| 标签 `android-v1.0.6-7` | 将版本号和构建号换成 APK 清单中的值 |
+| 附件 `SmallHabits-1.0.6-7-arm64.apk` | 文件名区分大小写，单个文件不超过 64 MiB |
 | 发布状态 | 正式公开 Release。草稿、预发布和仅有标签均不参与 |
 
 1. 在 GitHub 的 Releases 页面创建版本，选定对应提交和标签，填写说明，上传已核对签名的 APK，确认允许公开后发布。不要将私有链接、令牌或签名密钥放进附件或说明。
@@ -90,7 +99,7 @@ shasum -a 256 "$apk"
 4. 在该条目的 `assets` 中确认附件的 `state` 为 `uploaded`，核对 `name`、字节数 `size` 和 `digest`。GitHub 必须提供 `sha256:` 加 64 位小写十六进制的文件摘要，去掉前缀后应与本地和后台「详情」相同。`browser_download_url` 必须是下列格式的 GitHub 官方直链。更换版本时同步替换两处数字。
 
 ```text
-https://github.com/winjayzwj/Xingzhi/releases/download/android-v1.0.4-5/SmallHabits-1.0.4-5-arm64.apk
+https://github.com/winjayzwj/Xingzhi/releases/download/android-v1.0.6-7/SmallHabits-1.0.6-7-arm64.apk
 ```
 
 用未登录的浏览器下载该附件，再对实际下载的文件执行 `shasum -a 256`。如果摘要不同、缺失或地址不符，暂停分发并核对附件。每次更新和[撤回](#rollback)都要分别检查两端。
@@ -130,7 +139,7 @@ JS
 ```
 
 4. 使用小习惯 1.0.3（构建 4）或更新版本验收提示。测试机的构建号必须低于待测版本。例如要让构建 4 看到更新，需要有构建 5 或更高的合格版本。打开「我的」后，自动检查不会弹窗。发现新版时，「检查更新」右侧显示绿色图标。在同一会话内，两次前台自动检查至少间隔 15 分钟。刚发版时可随时点该行手动刷新。
-5. 手动检查后应显示新版说明。点「前往下载」才会打开浏览器。检查成功且没有更高构建号时应显示「暂无可用更新」，不应显示绿色图标。核对本机版本请打开「关于小习惯」。检查不需要登录。应用在本地比较构建号，不会向 GitHub 或 Cloudflare 发送管理员密钥、GitHub 令牌、习惯、打卡或备份。收到请求的服务可以看到来源 IP 地址等常规网络信息。
+5. 手动检查后应显示新版说明。旧版会打开浏览器。支持应用内更新的版本点「立即更新」后会显示下载进度，再打开系统安装界面。首次授权后返回时会自动继续。确认安装后复查版本号、习惯和打卡记录，取消时应保留旧版。检查成功且没有更高构建号时应显示「暂无可用更新」，不应显示绿色图标。核对本机版本请打开「关于小习惯」。检查不需要登录。应用在本地比较构建号，不会向 GitHub 或 Cloudflare 发送管理员密钥、GitHub 令牌、习惯、打卡或备份。收到请求的服务可以看到来源 IP 地址等常规网络信息。
 
 <a id="client"></a>
 ## 5. 客户端接入与更新排查
@@ -164,11 +173,11 @@ Android 只接受本应用、同一可信域名下的 `/api/apps/{slug}/download
 
 两个 Cloudflare 入口都无法连接时，如果 GitHub 有合格的正式版且构建号不高于本机，手动检查仍会显示「暂无可用更新」。如果 GitHub 没有合格的版本，则提示「GitHub 暂无可用版本，备用服务暂时无法连接」。两种情况均不会因静默检查弹窗。
 
-用户确认下载后，GitHub 版本会再次查询公开列表，核对附件后才打开规范直链。Cloudflare 分发的 APK 会通过 HEAD 校验长度和 ETag。
+公开版 1.0.6 起，用户确认后应用会重新核对 GitHub 版本和附件，优先从附件 API 下载，网络故障时尝试 GitHub 官方直链。Cloudflare 下载会核对长度和 ETag。下载到私有缓存的 APK 必须通过 SHA-256、包名、版本和签名验证。应用将临时读取权限授予系统安装程序。首次若需授权，允许当前来源后返回即可继续，最终安装由系统确认。1.0.3 仍通过外部应用下载。1.0.4 因旧签名权限兼容问题已停止推送，请直接升级至 1.0.6 或更新版本。
 
 排查时，在**同一部手机、同一网络**上用浏览器逐一打开上述链接。GitHub 应返回数组，两个 Cloudflare 入口应返回含 `release` 的 JSON。若看到 GitHub 版本与后台不同，请核对两个渠道的发布状态、标签、附件和构建号。若能读取版本却不能下载，请核对是否已撤回、下载域名和长度、摘要是否一致。电脑使用代理时，其结果可能与手机不同。
 
-迁移域名时同步修改 [Dart 查询与校验](../lib/android/updates.dart) 和 [Kotlin 下载地址](../android/app/src/main/kotlin/com/winjay/xingzhi/MainActivity.kt)，重新构建并给旧客户端留出过渡期。
+迁移域名时同步修改 [Dart 查询与校验](../lib/android/updates.dart) 和 [Android 安装器](../android/app/src/main/kotlin/com/winjay/xingzhi/UpdateInstaller.kt)，重新构建并给旧客户端留出过渡期。
 
 <a id="rollback"></a>
 ## 6. 撤回、恢复与修复
@@ -213,7 +222,7 @@ npm run deploy:gateway -- --dry-run
 
 ### 7.2 部署顺序
 
-1. **主服务**。在 `updates/` 执行 `npm run deploy`。脚本会先构建管理页面与 Worker。既有服务请保留 Worker 名称、类名、实例名及迁移历史，避免连接到空数据库。仅更新主服务代码时通常到这里即可。
+1. **主服务**。在 `updates/` 执行 `npm run deploy`。脚本会先构建管理页面与 Worker。既有服务请保留 Worker 名称、类名、实例名及迁移历史，避免连接到空数据库。核对主服务的 Cron 触发器为 `17 * * * *`。单独上传脚本时也要单独配置触发器。定时任务通过内部绑定调用版本库，未暴露公开定时入口。参考 [Cloudflare Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)。
 2. **首次部署或主动轮换密钥**。已有密钥时跳过。用密码管理器生成并安全保存 32 字节随机值的 64 位十六进制文本。登录页面使用这段原始文本。Worker 的 Secret `ADMIN_KEY_HASH` 只接收原始文本的 SHA-256 小写十六进制摘要。下方示例在 macOS 的 zsh 中隐藏输入，从标准输入传递摘要，不把原密钥写进命令历史。
 
 ```zsh

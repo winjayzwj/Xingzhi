@@ -103,11 +103,20 @@
       <div class="workspace">
       <div class="bar heading">
         <div class="identity">
-          <h1 id="app-name"></h1>
           <div class="meta">
-            <a id="repo" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#git"/></svg><span></span></a>
-            <button id="settings-btn" type="button"><svg aria-hidden="true"><use href="#settings"/></svg>应用设置</button>
+            <h1 id="app-name"></h1>
+            <button id="settings-btn" type="button" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#settings"/></svg>应用设置</button>
           </div>
+          <div class="meta repository">
+            <a id="repo" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#git"/></svg><span></span></a>
+            <span id="no-repo" hidden>未关联 GitHub 仓库</span>
+            <button type="button" id="pull" aria-describedby="sync-summary"><svg aria-hidden="true"><use href="#download"/></svg><span>拉取更新</span></button>
+          </div>
+          <p id="sync-summary">
+            <span id="sync-mode"></span>
+            <time id="sync-time" hidden></time>
+            <span id="sync-result" role="status"></span>
+          </p>
         </div>
         <div class="actions">
           <button type="button" id="from-github" class="secondary"><svg aria-hidden="true"><use href="#git"/></svg>从 GitHub 导入</button>
@@ -177,6 +186,10 @@
       <input id="package-name" name="packageName" placeholder="com.example.app" maxlength="255" spellcheck="false" autocapitalize="none">
       <label for="repository">GitHub 仓库<span>（选填）</span></label>
       <input id="repository" name="repo" placeholder="owner/repo 或 GitHub 仓库地址" autocapitalize="none" spellcheck="false">
+      <div id="sync-option" hidden>
+        <label for="auto-sync"><input type="checkbox" id="auto-sync" aria-describedby="sync-hint">自动拉取</label>
+        <p class="hint" id="sync-hint">每小时检查公开仓库的正式版。新版先存为草稿，由你确认发布。</p>
+      </div>
       <p class="error" role="alert"></p>
       <div class="controls">
         <button type="button" class="danger" id="delete-app">删除应用</button>

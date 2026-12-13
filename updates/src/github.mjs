@@ -44,17 +44,17 @@ function api(repo, token) {
   }, binary);
 }
 
-async function request(url, headers, binary) {
+async function request(url, headers, binary, method='GET') {
   let res;
   try {
     res = await fetch(url, {
-      headers, redirect: 'manual', cache: 'no-store', credentials: 'omit',
-      signal: AbortSignal.timeout(binary ? 120000 : 20000),
+      method, headers, redirect: 'manual', cache: 'no-store', credentials: 'omit',
+      signal: AbortSignal.timeout(binary && method==='GET' ? 120000 : 20000),
     });
   } catch {
     throw new GitHubError(502, '无法连接 GitHub，请稍后重试');
   }
-  if (res.status === 200 && res.body) return res;
+  if (res.status === 200 && (res.body || method==='HEAD')) return res;
   await res.body?.cancel().catch(() => {});
   if (binary && [301, 302, 303, 307, 308].includes(res.status)) return res;
   if (res.status === 404) throw new GitHubError(404, '找不到仓库、版本或附件，请检查仓库地址和读取权限');
@@ -67,7 +67,7 @@ async function request(url, headers, binary) {
   throw new GitHubError(502, 'GitHub 请求失败，请检查仓库地址或稍后重试');
 }
 
-async function metadata(res) {
+async function metadata(res, html=false) {
   // Large asset lists and release notes must not exhaust a Worker isolate.
   try {
     const parts = [];
@@ -77,7 +77,8 @@ async function metadata(res) {
       if (length > 4 * MB) throw new Error();
       parts.push(chunk);
     }
-    return JSON.parse(Buffer.concat(parts).toString());
+    const value = Buffer.concat(parts).toString();
+    return html ? value : JSON.parse(value);
   } catch {
     throw new GitHubError(502, invalid);
   }
@@ -91,10 +92,8 @@ function isApk(file) {
     (!file.state || file.state === 'uploaded') && Number.isSafeInteger(file.size);
 }
 
-export async function listReleases(repo, token) {
-  repo = normalizeRepo(repo);
+async function* releaseRows(repo, token) {
   const get = api(repo, token);
-  const releases = [];
   for (let page = 1; page <= 10; page++) {
     const res = await get('?per_page=20&page=' + page);
     const rows = await metadata(res);
@@ -109,17 +108,207 @@ export async function listReleases(repo, token) {
       try {
         url = 'https://github.com/' + repo + '/releases/tag/' + encodeURIComponent(tag);
       } catch { throw new GitHubError(502, invalid); }
-      releases.push({
-        id: row.id, tag, name: typeof row.name === 'string' && row.name ? row.name : tag,
-        notes: notes(row), url,
-        assets: row.assets.filter(isApk).map(({id, name, size}) => ({id, name, size})),
-      });
-      if (releases.length === 20) return releases;
+      yield {row,tag,url};
     }
     // Never follow a Link URL with the caller's token. Build the next API URL.
     if (!/rel="next"/.test(res.headers.get('Link') || '')) break;
   }
+}
+
+export async function listReleases(repo, token) {
+  const releases = [];
+  for await (const {row,tag,url} of releaseRows(normalizeRepo(repo), token)) {
+    releases.push({
+      id: row.id, tag, name: typeof row.name === 'string' && row.name ? row.name : tag,
+      notes: notes(row), url,
+      assets: row.assets.filter(isApk).map(({id, name, size}) => ({id, name, size})),
+    });
+    if (releases.length === 20) break;
+  }
   return releases;
+}
+
+// Use only an unambiguous APK. Never silently choose between two app flavors.
+function selectApk(files) {
+  const apks = files.filter(f => typeof f?.name === 'string' && /\.apk$/i.test(f.name));
+  if (apks.length <= 1) return apks[0];
+  for (const variant of [/(?:^|[._-])arm64(?:[._-])/i, /(?:^|[._-])universal(?:[._-])/i]) {
+    const matches = apks.filter(f => variant.test(f.name));
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) break;
+  }
+  throw new GitHubError(409, '此版本有多个 APK，请使用「从 GitHub 导入」选择附件');
+}
+
+function candidateAsset(repo, tag, file, description) {
+  const {name,size,digest,browser_download_url:url} = file;
+  if (!isApk(file) || file.state !== 'uploaded' || typeof digest !== 'string' ||
+      !/^sha256:[a-f0-9]{64}$/i.test(digest)) {
+    throw new GitHubError(409, 'GitHub 安装包未就绪或缺少有效的 SHA-256，请检查附件');
+  }
+  if (size < 1 || size > 64 * MB) throw new GitHubError(413, '安装包应大于 0 字节且不超过 64 MiB');
+  // Only the trusted, numeric REST asset id is used for network requests.
+  if (url !== undefined) {
+    let matches = false;
+    try {
+      const parts = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/download\/([^?#/]+)\/([^?#/]+)$/.exec(url);
+      matches = parts && parts[1].toLowerCase() === repo.toLowerCase() &&
+        decodeURIComponent(parts[2]) === tag && decodeURIComponent(parts[3]) === name;
+    } catch {}
+    if (!matches) throw new GitHubError(502, 'GitHub 下载地址与仓库或附件不符');
+  }
+  return {tag, name, size, digest, notes:description};
+}
+
+const webHeaders = {'User-Agent':'Xingzhi-Updates',Accept:'text/html'};
+const readHtml = async url=>metadata(await request(url,webHeaders,false),true);
+const limited = err=>err instanceof GitHubError && [429,403].includes(err.status);
+function decoded(text) {
+  try { return decodeURIComponent(text); }
+  catch { throw new GitHubError(502,invalid); }
+}
+const segment = s => typeof s === 'string' && s.length <= 255 && s === s.trim() &&
+  !s.startsWith('.') && !s.includes('..');
+const safeTag = s => segment(s) && /^[\p{L}\p{M}\p{N}._+@-]+$/u.test(s) && !s.endsWith('.');
+const safeApkName = s => segment(s) && /^[\p{L}\p{M}\p{N} ._+@()-]+\.apk$/iu.test(s);
+const publicFileUrl = (repo,tag,name) => 'https://github.com/' + repo + '/releases/download/' +
+  encodeURIComponent(tag) + '/' + encodeURIComponent(name);
+
+// Only use public release headings and plain text. Never follow links from release notes.
+async function publicRows(repo) {
+  const html = await readHtml('https://github.com/'+repo+'/releases');
+  const rows=[];
+  const sections = html.split(/<section id="release-/i).slice(1,6);
+  if (!sections.length) throw new GitHubError(502,'无法读取 GitHub 公开版本，请稍后重试');
+  for (const section of sections) {
+    const [heading,body] = section.split('data-test-selector="body-content"',2);
+    if (/>\s*(?:Pre-release|Draft)\s*</i.test(heading)) continue;
+    const match = /<a href="\/([^/]+\/[^/]+)\/releases\/tag\/([^/?#"]+)"/i.exec(heading);
+    if (!match || match[1].toLowerCase() !== repo.toLowerCase()) continue;
+    const tag = decoded(match[2]);
+    if (!safeTag(tag)) continue;
+    const text = body?.split('</div>',1)[0].replace(/^[^>]*>/,'').replace(/<\/(?:p|li|h[1-6])>|<br\s*\/?>/gi,'\n')
+      .replace(/<[^>]*>/g,'').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&quot;','"')
+      .replaceAll('&#39;',"'").replaceAll('&amp;','&').trim();
+    rows.push({tag,url:'https://github.com/'+repo+'/releases/tag/'+encodeURIComponent(tag),
+      row:{body:text || 'GitHub 未提供更新说明，请核对发布内容。'}});
+  }
+  return rows;
+}
+
+async function publicAssets(repo,tag) {
+  const html = await readHtml('https://github.com/'+repo+'/releases/expanded_assets/'+encodeURIComponent(tag));
+  if (!/<ul\b/i.test(html)) throw new GitHubError(502,invalid);
+  const files=[];
+  for (const item of html.split(/<li\b/i).slice(1)) {
+    const link = /<a href="\/([^/]+\/[^/]+)\/releases\/download\/([^/?#"]+)\/([^/?#"]+)"/i.exec(item);
+    if (!link) continue;
+    if (link[1].toLowerCase() !== repo.toLowerCase() || decoded(link[2])!==tag) throw new GitHubError(502,invalid);
+    const name = decoded(link[3]);
+    const digest = /\bvalue="(sha256:[0-9a-f]{64})"/i.exec(item)?.[1];
+    files.push({name,digest});
+  }
+  return files;
+}
+
+async function publicApk(repo,tag,file,description) {
+  const {name,digest}=file;
+  if (!digest || !safeApkName(name)) throw new GitHubError(409,'公开附件名称无效或缺少 SHA-256，请手动导入');
+  // The web UI shows rounded sizes. Get the exact byte count from the CDN.
+  const redirect = await request(publicFileUrl(repo,tag,name),webHeaders,true,'HEAD');
+  const head = await request(cdnUrl(redirect.headers.get('Location')),{},false,'HEAD');
+  const size = Number(head.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(size) || size<1 || size>64*MB) throw new GitHubError(413,'安装包应大于 0 字节且不超过 64 MiB');
+  return {tag,name,digest,size,notes:description};
+}
+
+const platformFiles = {
+  android: /\.(apk|aab)$/i,
+  ios: /\.ipa$/i,
+  macos: /\.(dmg|pkg)$/i,
+  windows: /\.(exe|msi|msix|appx)$/i,
+  linux: /\.(deb|rpm|appimage)$/i,
+};
+function matchesPlatform(files,platform) {
+  const found = new Set();
+  for (const file of files) {
+    const name = file?.name || '';
+    for (const [os,pattern] of Object.entries(platformFiles)) {
+      if (pattern.test(name)) found.add(os);
+    }
+    const variant = /(?:^|[._-])(windows|win32|win64|win|darwin|macos|mac|linux|android|ios|web)(?:[._-]|$)/i.exec(name)?.[1].toLowerCase();
+    if (variant) found.add(variant.startsWith('win')?'windows':['darwin','mac'].includes(variant)?'macos':variant);
+  }
+  return !found.size || found.has(platform);
+}
+
+// Creation order may differ from version order in multi-platform repos.
+function newest(a,b) {
+  const left=a.version.split('.'), right=b.version.split('.');
+  for (let i=0;i<3;i++) {
+    if (+left[i] !== +right[i]) return +right[i] - +left[i];
+  }
+  return (b.versionCode - a.versionCode) || (b.specific - a.specific);
+}
+
+export async function latestCandidate(app, token) {
+  const repo = normalizeRepo(app.repo);
+  const android = app.platform === 'android';
+  let rows=[];
+  try {
+    for await (const entry of releaseRows(repo, token)) {
+      if (entry.row.prerelease===false) rows.push(entry);
+      if (rows.length>=20) break;
+    }
+  } catch (error) {
+    if (token || !limited(error)) throw error;
+    rows=await publicRows(repo);
+  }
+  const candidates=[];
+  for (const {row,tag,url} of rows) {
+    const prefix = /^(android|ios|macos|windows|linux|web|other)[-_/]/i.exec(tag);
+    if (prefix && prefix[1].toLowerCase() !== app.platform) continue;
+    const parsed = /^v?(\d+\.\d+\.\d+)(?:[-+](\d+))?$/i.exec(tag.slice(prefix?.[0].length || 0));
+    if (!android && !parsed) continue;
+    const version = parsed?.[1] || null;
+    const versionCode = parsed?.[2] ? Number(parsed[2]) : null;
+    if (version?.length > 32 || (versionCode !== null && (versionCode < 1 || versionCode > 2100000000))) {
+      throw new GitHubError(409, 'GitHub 标签中的版本号或构建号无效，请手动导入');
+    }
+    candidates.push({row,tag,url,version,versionCode,specific:!!prefix});
+  }
+  if (!android) candidates.sort(newest);
+  for (const {row,tag,url,version,versionCode} of candidates) {
+    const files = row.assets || await publicAssets(repo,tag);
+    if (!android && !matchesPlatform(files,app.platform)) continue;
+    const description = notes(row);
+    const file = android && selectApk(files);
+    if (android && !file) continue;
+    const asset = !android ? null : row.assets
+      ? candidateAsset(repo,tag,file,description) : await publicApk(repo,tag,file,description);
+    return {
+      key: repo.toLowerCase() + ':' + tag + (asset ? ':' + asset.name + ':' + asset.digest.toLowerCase() : ''),
+      tag, notes:description, version, versionCode, externalUrl:android ? null : url, asset,
+      releaseId:row.id ?? null, assetId:file?.id ?? null,
+    };
+  }
+  return null;
+}
+
+export async function downloadCandidate(app, candidate, token) {
+  const get = api(normalizeRepo(app.repo), token);
+  const {asset,assetId} = candidate;
+  if (app.platform !== 'android' || !asset?.digest) {
+    throw new GitHubError(400, '请选择有效的 GitHub 安装包');
+  }
+  if (assetId===null && !token) return downloadPublicApk(app.repo,asset);
+  if (!isId(assetId)) throw new GitHubError(400,'请选择有效的 GitHub 安装包');
+  try {
+    return await receiveApk(asset, asset.notes, () => get('/assets/' + assetId, true));
+  } catch (error) {
+    if (token || !limited(error)) throw error;
+    return downloadPublicApk(app.repo,asset);
+  }
 }
 
 function cdnUrl(location) {
@@ -172,16 +361,12 @@ export async function downloadPublicApk(repo, publicAsset) {
     throw new GitHubError(400, '请重新选择公开仓库和 APK 附件');
   }
   const {tag, name, digest, notes: description} = publicAsset;
-  const segment = s => typeof s === 'string' && s.length <= 255 && s === s.trim() &&
-    !s.startsWith('.') && !s.includes('..');
-  if (!segment(tag) || !/^[\p{L}\p{M}\p{N}._+@-]+$/u.test(tag) || tag.endsWith('.') ||
-      !segment(name) || !/^[\p{L}\p{M}\p{N} ._+@()-]+\.apk$/iu.test(name) ||
+  if (!safeTag(tag) || !safeApkName(name) ||
       typeof description !== 'string' || description.length > 2000 || description.includes('\0') ||
       digest === undefined) {
     throw new GitHubError(400, '公开版本、附件名称或更新说明不符合要求');
   }
-  const url = 'https://github.com/' + repo + '/releases/download/' +
-    encodeURIComponent(tag) + '/' + encodeURIComponent(name);
+  const url = publicFileUrl(repo,tag,name);
   return receiveApk(publicAsset, description.trim(), () => request(url, {
     'User-Agent': 'Xingzhi-Updates', 'Accept': 'application/octet-stream',
   }, true), true);

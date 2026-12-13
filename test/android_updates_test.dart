@@ -180,14 +180,33 @@ class _Reply extends Fake implements HttpClientResponse {
 class _DownloadSpy extends AndroidUpdates {
   _DownloadSpy(_Server server) : super(createClient: () => server);
   final requested = <AndroidRelease>[];
+  Completer<void>? downloading;
+  bool waiting = false;
+  int resumed = 0;
+
+  @override
+  bool get awaitingPermission => waiting;
+
+  @override
+  Future<String> resumeInstall() async {
+    resumed++;
+    waiting = false;
+    return 'installer';
+  }
+
   @override
   Future<String> openDownload(
     AndroidRelease release, {
     void Function(double)? onProgress,
   }) async {
     requested.add(release);
+    if (downloading case final pending?) {
+      onProgress?.call(.42);
+      await pending.future;
+      waiting = true;
+    }
     onProgress?.call(1);
-    return 'installer';
+    return waiting ? 'permission' : 'installer';
   }
 }
 
@@ -912,6 +931,33 @@ void main() {
     expect(server.calls, [for (var i = 0; i < 3; i++) ...firstSources]);
     expect(spy.requested.single.id, id);
     expect(spy.requested.single.sha256, hash);
+  });
+
+  testWidgets('确认后显示下载进度，从安装授权页返回只续装一次，不再下载', (t) async {
+    final spy = _DownloadSpy(server)..downloading = Completer<void>();
+    server.githubBody = [githubRelease()];
+    updates = spy;
+    await mount(t);
+    await t.tap(find.text('检查更新'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('立即更新'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('42%'), findsOneWidget);
+    await t.tap(find.textContaining('42%'));
+    await t.pump();
+    expect(spy.requested, hasLength(1));
+    spy.downloading!.complete();
+    await t.pumpAndSettle();
+    expect(spy.awaitingPermission, isTrue);
+    for (var i = 0; i < 2; i++) {
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pumpAndSettle();
+    }
+    expect(spy.resumed, 1);
+    expect(spy.requested, hasLength(1));
+    expect(find.text('检查更新'), findsOneWidget);
+    expect(server.calls, ['GET $github', 'GET $github']);
   });
 
   testWidgets('检查期间重复点按不会并发请求，超时释放后可以重试', (t) async {
