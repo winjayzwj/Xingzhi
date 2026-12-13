@@ -24,23 +24,24 @@
 
 手机优先查询 [winjayzwj/Xingzhi 最近 10 条 Release](https://api.github.com/repos/winjayzwj/Xingzhi/releases?per_page=10)，采用合格正式版中构建号最高且高于本机的版本。若没有这样的版本，或 GitHub 请求遇到网络故障、限流，再查 Cloudflare Pages。Pages 仅在网络、超时、TLS 故障或 5xx 时改查旧 Workers。1.0.2 需手动查询，顺序仍为 Pages、旧 Workers、GitHub。后台更换仓库只影响导入，手机的 GitHub 仓库固定，其他应用需自行接入。
 
-仅分发获准公开并使用正式签名的 APK。两个渠道应使用同一份文件，例如标签 `android-v1.0.3-4`、附件名 `SmallHabits-1.0.3-4-arm64.apk`。GitHub 和后台分别控制发布与撤回，详情见[发布与校验](DEPLOYMENT.md#github-backup)和[撤回与修复](DEPLOYMENT.md#rollback)。
+仅分发获准公开并使用正式签名的 APK。两个渠道应使用同一份文件，例如标签 `android-v1.0.4-5`、附件名 `SmallHabits-1.0.4-5-arm64.apk`。GitHub 和后台分别控制发布与撤回，详情见[发布与校验](DEPLOYMENT.md#github-backup)和[撤回与修复](DEPLOYMENT.md#rollback)。
 
 ## 发布一次 Android 更新
 
-1. 确认使用与已安装版本兼容的签名密钥。当前工程的 release 构建默认使用本机调试证书，产物只适合内部测试。公开发布前先配置独立发布签名。切换证书会影响现有用户能否覆盖安装，务必保留原签名材料并先导出应用备份。
-2. 在项目根目录选择三段式版本号和递增的构建号。例如以下命令只指定本次 Android 构建的版本，避免修改 iOS 版本。
+1. 备份测试机上的应用数据。小习惯 1.0.4 起，Android 9 及以上通过 v3 轮换至专用正式证书，Android 7 至 8.1 使用原证书的 v2 签名。后续发版沿用同一签名链。
+2. 选择三段式版本号和递增的构建号。在已配置密钥的发版 Mac 上，将 Android SDK 的 Build Tools 加入 PATH，从项目根目录执行以下命令。
 
 ```sh
 flutter pub get
-flutter build apk --release --target-platform android-arm64 --build-name=1.0.3 --build-number=4
-apk=build/app/outputs/flutter-apk/app-release.apk
+flutter build apk --release --target-platform android-arm64 --build-name=1.0.4 --build-number=5
+bash tool/sign_android_release.sh 1.0.4 5
+apk=build/app/outputs/flutter-apk/SmallHabits-1.0.4-5-arm64.apk
 apksigner verify --print-certs "$apk"
-aapt dump badging "$apk" | grep '^package:'
+aapt dump badging "$apk" | grep -E '^package:|^native-code:'
 shasum -a 256 "$apk"
 ```
 
-3. 将 Android SDK 的 build-tools 加入 PATH 后使用上面的校验命令。对照上一版的签名证书 SHA-256 指纹，检查包名、版本号、构建号、处理器架构。当前安装包面向 ARM64。先在测试设备验证保留数据的覆盖安装。
+3. 只上传签名脚本生成的 `SmallHabits-1.0.4-5-arm64.apk`。Gradle 输出的 `app-release.apk` 是调试签名的中间文件。按[发版手册](DEPLOYMENT.md#build)核对签名链、包名、版本号、构建号和 ARM64 架构，在测试机验证覆盖安装和数据保留。
 4. 登录后台，点「新建版本」，填写应用版本、构建号和更新说明。可以先保存草稿再上传，单个 APK 最大 64 MiB。服务端解析 APK 清单，检查当前应用的包名（小习惯为 `com.winjay.xingzhi`）和两个版本字段，计算整个文件的 SHA-256。请在详情里核对本地文件摘要。后台没有替你验证 APK 签名证书或安装资格。
 5. 草稿仅管理员可下载，已上传的构建不可覆盖。填错可删除草稿后重建。点「发布」并确认才对外开放下载。新版本上线后，上一版自动归档，之前的公开链接停止提供安装包。
 6. 「撤回」只会暂停当前应用在版本中心的分发，GitHub 需另行撤回。归档版本可「恢复发布」。Android 只向构建号较低的设备提示更新。若要修复已经装上问题版本的设备，应重新构建一个更高构建号的修复版。

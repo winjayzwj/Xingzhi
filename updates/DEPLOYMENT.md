@@ -30,29 +30,26 @@
 <a id="build"></a>
 ## 2. 准备 Android 安装包
 
-先查看「版本记录」和 GitHub 的构建号，包括草稿和归档。新构建号应大于两个渠道的历史最大值。下面以 **1.0.3、构建号 4** 为示例，执行前确认没有被占用。
+先查看「版本记录」和 GitHub 的构建号，包括草稿和归档。新构建号应大于两个渠道的历史最大值。下面以 **1.0.4、构建号 5** 为示例，发下一版时同步替换命令、标签和文件名中的版本号与构建号。
 
-> 当前项目的 [Android 构建配置](../android/app/build.gradle.kts) 仍引用调试签名。以下命令生成内部测试包。公开分发前应配置并妥善备份正式签名，先评估已安装用户的签名迁移。更换签名可能导致覆盖安装失败。参考 [Android 应用签名](https://developer.android.com/studio/publish/app-signing)。
+> [Gradle](../android/app/build.gradle.kts) 生成的 `app-release.apk` 是调试签名的中间文件，不能直接发布。只上传[签名脚本](../tool/sign_android_release.sh)生成并通过校验的 `SmallHabits-1.0.4-5-arm64.apk`。在仓库外安全备份新旧密钥与证书轮换记录。
 
-在 Flutter 项目根目录执行。示例只覆盖此次 Android 构建参数，适用于 ARM64 手机。
-
-```sh
-flutter pub get
-flutter build apk --release --target-platform android-arm64 --build-name=1.0.3 --build-number=4
-apk=build/app/outputs/flutter-apk/app-release.apk
-```
-
-把 Android SDK 中实际安装的 Build Tools 加入 PATH。以下是 macOS 示例。
+在已配置密钥的发版 Mac 上，从项目根目录执行。按实际安装版本调整 Android SDK Build Tools 路径。
 
 ```sh
 sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export PATH="$sdk/build-tools/36.0.0:$sdk/platform-tools:$PATH"
+flutter pub get
+flutter build apk --release --target-platform android-arm64 --build-name=1.0.4 --build-number=5
+bash tool/sign_android_release.sh 1.0.4 5
+apk=build/app/outputs/flutter-apk/SmallHabits-1.0.4-5-arm64.apk
 aapt dump badging "$apk" | grep -E '^package:|^native-code:'
 apksigner verify --print-certs "$apk"
+apksigner lineage --in "$apk" --print-certs
 shasum -a 256 "$apk"
 ```
 
-- **证书 SHA-256** 用于核对签名身份。将新旧 APK 的 `apksigner` 结果对照，确认使用兼容签名。
+- **证书 SHA-256** 用于核对签名身份。从 1.0.4 起，Android 9 及以上通过 v3 轮换至专用正式证书，Android 7 至 8.1 继续使用原证书的 v2 签名。首次轮换时，核对 `lineage` 输出中的原证书和新证书，并确认原证书的 `Has installed data capability` 为 `true`。后续更新沿用此证书链和轮换起点 API 28。参见 [Android apksigner](https://developer.android.com/tools/apksigner)。
 - **文件 SHA-256** 用于核对上传前后的文件内容。用 `shasum` 输出与后台「详情」中的摘要比较。
 - 备份测试机数据后，用 `adb devices -l` 确认设备，再用 `adb -s 设备序列号 install -r "$apk"` 覆盖安装。核对启动、版本和已有数据。若签名冲突，保留原应用，找回兼容签名再构建。[ADB 安装参数](https://developer.android.com/tools/adb)
 
@@ -63,7 +60,7 @@ shasum -a 256 "$apk"
 
 ### 本地 APK
 
-1. 点「新建版本」，填版本号、构建号、更新说明。版本号使用三段数字，如 `1.0.3`，最长 32 个字符。构建号为 1–2100000000 的整数。同一应用内不能重复。更新说明必填，最多 2000 字。
+1. 点「新建版本」，填版本号、构建号、更新说明。版本号使用三段数字，如 `1.0.4`，最长 32 个字符。构建号为 1–2100000000 的整数。同一应用内不能重复。更新说明必填，最多 2000 字。
 2. 点「选择 APK 文件 → 保存并上传」。单个 APK 最大 64 MiB，包名、版本号、构建号必须与表单和应用配置一致。请上传可独立安装的 APK。
 3. 也可以先点「保存草稿」，稍后在该行点「上传 → 选择 APK 文件 → 上传安装包」。如果传输中断，先刷新查找已有草稿，避免重复创建相同构建号。
 
@@ -77,14 +74,14 @@ shasum -a 256 "$apk"
 <a id="github-backup"></a>
 ### 在 GitHub 发布小习惯正式版
 
-**仅发布已经批准公开、使用正式签名的 APK。** 第 2 节默认生成的调试签名包仅供内部验证。即使后台仍是草稿，发布符合下表规则的 GitHub Release 后，1.0.3 及以上客户端就可能看到更新。要同时覆盖仍优先查 Cloudflare 的 1.0.2，请在两个渠道都发布同一个构建。
+**仅发布已经批准公开且通过[签名校验](#build)的 APK。** 即使后台仍是草稿，发布符合下表规则的 GitHub Release 后，1.0.3 及以上客户端就可能看到更新。要同时覆盖仍优先查 Cloudflare 的 1.0.2，请在两个渠道都发布同一个构建。
 
 小习惯 Android 客户端固定从公开仓库 [winjayzwj/Xingzhi](https://github.com/winjayzwj/Xingzhi/releases) 读取 GitHub 版本。在后台更换导入仓库不会改变手机里的查询地址。其他应用需要在各自客户端接入。
 
-| 以 1.0.3、构建号 4 为例 | 要求 |
+| 以 1.0.4、构建号 5 为例 | 要求 |
 | --- | --- |
-| 标签 `android-v1.0.3-4` | 将版本号和构建号换成 APK 清单中的值 |
-| 附件 `SmallHabits-1.0.3-4-arm64.apk` | 文件名区分大小写，单个文件不超过 64 MiB |
+| 标签 `android-v1.0.4-5` | 将版本号和构建号换成 APK 清单中的值 |
+| 附件 `SmallHabits-1.0.4-5-arm64.apk` | 文件名区分大小写，单个文件不超过 64 MiB |
 | 发布状态 | 正式公开 Release。草稿、预发布和仅有标签均不参与 |
 
 1. 在 GitHub 的 Releases 页面创建版本，选定对应提交和标签，填写说明，上传已核对签名的 APK，确认允许公开后发布。不要将私有链接、令牌或签名密钥放进附件或说明。
@@ -93,7 +90,7 @@ shasum -a 256 "$apk"
 4. 在该条目的 `assets` 中确认附件的 `state` 为 `uploaded`，核对 `name`、字节数 `size` 和 `digest`。GitHub 必须提供 `sha256:` 加 64 位小写十六进制的文件摘要，去掉前缀后应与本地和后台「详情」相同。`browser_download_url` 必须是下列格式的 GitHub 官方直链。更换版本时同步替换两处数字。
 
 ```text
-https://github.com/winjayzwj/Xingzhi/releases/download/android-v1.0.3-4/SmallHabits-1.0.3-4-arm64.apk
+https://github.com/winjayzwj/Xingzhi/releases/download/android-v1.0.4-5/SmallHabits-1.0.4-5-arm64.apk
 ```
 
 用未登录的浏览器下载该附件，再对实际下载的文件执行 `shasum -a 256`。如果摘要不同、缺失或地址不符，暂停分发并核对附件。每次更新和[撤回](#rollback)都要分别检查两端。

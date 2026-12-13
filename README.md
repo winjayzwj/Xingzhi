@@ -48,7 +48,7 @@ Android 正文与标题使用 Panda Round，分别为常规和中等字重。两
 
 两个手机客户端共用 AppState、SQLite 数据结构、专注结算和备份格式。数据保存在各自设备上。通过「我的」导出 JSON 后可在另一台设备上恢复，恢复会追加数据。Android 使用系统文件选择器，提醒权限可在「我的」中开启。
 
-Android 沿用应用 ID `com.winjay.xingzhi`。下方命令生成适用于 ARM64 手机的 `build/app/outputs/flutter-apk/app-release.apk`。当前工程使用本地调试密钥签名，仅用于内部安装测试。发布前需配置独立发布签名。
+Android 沿用应用 ID `com.winjay.xingzhi`，安装包面向 ARM64 手机。1.0.4（构建 5）起，Android 9 及以上通过 APK 签名方案 v3 轮换到专用正式证书，Android 7 至 8.1 继续使用原证书的 v2 签名。
 
 ### 版本更新
 
@@ -66,8 +66,10 @@ Android 沿用应用 ID `com.winjay.xingzhi`。下方命令生成适用于 ARM64
 flutter pub get
 flutter analyze
 flutter test
-flutter build apk --release --target-platform android-arm64 --build-name=1.0.3 --build-number=4
+flutter build apk --release --target-platform android-arm64 --build-name=1.0.4 --build-number=5
 ```
+
+在已配置签名的发版 Mac 上，从项目根目录接着运行 `bash tool/sign_android_release.sh 1.0.4 5`。只发布 `build/app/outputs/flutter-apk/SmallHabits-1.0.4-5-arm64.apk`。Gradle 默认生成的 `app-release.apk` 是调试签名的中间文件。详见[签名和校验步骤](updates/DEPLOYMENT.md#build)。
 
 不具备移动端工具链时，可先运行 `flutter build bundle --debug` 检查 Dart 编译与资源打包。它生成 Flutter 资源包，不能直接安装到手机。
 
