@@ -38,6 +38,11 @@ trap 'rm -f "$tmp"' EXIT
 # side of the Android 9 rotation. Only promote a fully verified artifact.
 zipalign -c -P 16 4 "$tmp"
 apksigner verify "$tmp"
+lineage=$(LC_ALL=C apksigner lineage --in "$tmp" --print-certs)
+for capability in 'installed data' 'permission'; do
+  [[ $(grep -c "^Has $capability capability *: true" <<<"$lineage") == 2 ]] ||
+    fail "签名轮换未保留 $capability，旧版本可能无法覆盖安装。"
+done
 fingerprint() {
   apksigner verify --min-sdk-version "$1" --max-sdk-version "$1" --print-certs "$tmp" |
     awk '/certificate SHA-256 digest:/ {print $NF}'

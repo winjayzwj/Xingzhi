@@ -9,12 +9,12 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.TimeZone
-import java.util.UUID
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
@@ -30,6 +30,7 @@ class MainActivity : FlutterActivity() {
 
     private val fileExecutor = Executors.newSingleThreadExecutor()
     private var pendingFile: FileOperation? = null
+    private val updates = UpdateInstaller(this)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -43,37 +44,14 @@ class MainActivity : FlutterActivity() {
                             result.error("version_unavailable", "无法获取当前版本", null)
                         }
                     }
-                    "openGitHubDownload" -> {
+                    "canInstallUpdates" -> {
                         try {
-                            val version = requireNotNull(call.argument<String>("version"))
-                            val code = requireNotNull(call.argument<Int>("code"))
-                            require(version.length <= 32 && version.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")))
-                            require(code in 1..2100000000)
-                            val base = "https://github.com/winjayzwj/Xingzhi/releases/download"
-                            val url = Uri.parse("$base/android-v$version-$code/SmallHabits-$version-$code-arm64.apk")
-                            startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE))
-                            result.success(true)
+                            result.success(updates.canInstall())
                         } catch (error: Exception) {
-                            result.error("browser_unavailable", "无法打开浏览器", null)
+                            result.error("permission_unavailable", "无法读取安装权限", null)
                         }
                     }
-                    "openUpdateDownload" -> {
-                        try {
-                            // Accept only a canonical release ID, never an arbitrary URL or intent.
-                            val id = requireNotNull(call.argument<String>("id"))
-                            require(UUID.fromString(id).toString() == id)
-                            val base = if (requireNotNull(call.argument<Boolean>("legacy"))) {
-                                "https://xiaoxiguan.winjayzwj.workers.dev/api/android"
-                            } else {
-                                "https://xingzhi-releases-winjayzwj.pages.dev/api/apps/xiaoxiguan"
-                            }
-                            val url = Uri.parse("$base/download/$id")
-                            startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE))
-                            result.success(true)
-                        } catch (error: Exception) {
-                            result.error("browser_unavailable", "无法打开浏览器", null)
-                        }
-                    }
+                    "getUpdateDirectory", "installUpdate" -> prepareUpdate(call, result)
                     "getTimeZone" -> result.success(TimeZone.getDefault().id)
                     "canScheduleExactAlarms" -> result.success(canScheduleExactAlarms())
                     "requestExactAlarm" -> {
@@ -158,6 +136,35 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+    }
+
+    private fun prepareUpdate(call: MethodCall, result: MethodChannel.Result) {
+        if (pendingFile != null) {
+            result.error("busy", "请先完成当前文件操作", null)
+            return
+        }
+        val operation = FileOperation(result, INSTALL_UPDATE)
+        pendingFile = operation
+        runFileWork(operation) {
+            if (call.method == "getUpdateDirectory") {
+                val path = updates.directory().path
+                runOnUiThread { finishFile(operation, path) }
+                return@runFileWork
+            }
+            val apk = try {
+                updates.verify(call.arguments)
+            } catch (error: Exception) {
+                throw FileFailure("invalid_update", "安装包校验未通过，请重新下载")
+            }
+            runOnUiThread {
+                if (pendingFile !== operation) return@runOnUiThread
+                try {
+                    finishFile(operation, updates.launch(apk))
+                } catch (error: Exception) {
+                    finishFile(operation, error = FileFailure("installer_unavailable", "无法打开系统安装程序"))
+                }
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -320,6 +327,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val CREATE_DOCUMENT = 57101
         private const val OPEN_DOCUMENT = 57102
+        private const val INSTALL_UPDATE = 57103
         private const val MAX_FILE_BYTES = 10 * 1024 * 1024
         private val MIME_PATTERN = Regex("^[\\w!#$&^.+-]+/[\\w!#$&^.+-]+$")
     }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,8 +23,14 @@ const allSources = [...firstSources, 'GET $legacyApi/latest'];
 const id = 'f7a1e298-4932-49b3-b480-e24a6b79acda';
 const url = '$api/download/$id';
 const legacyUrl = '$legacyApi/download/$id';
-const size = 31000000;
-final hash = 'abcd' * 16;
+const githubAsset =
+    'https://api.github.com/repos/winjayzwj/Xingzhi/releases/assets/123';
+const direct =
+    '$githubDownload/android-v1.0.2-42/SmallHabits-1.0.2-42-arm64.apk';
+const cdn = 'https://release-assets.githubusercontent.com/secret?sig=test';
+const apk = [80, 75, 3, 4, 9, 7, 5, 3, 1, 0];
+const size = 10;
+final hash = sha256.convert(apk).toString();
 final release = {
   'version': '1.0.2',
   'versionCode': 42,
@@ -65,6 +72,12 @@ class _Server extends Fake implements HttpClient, HttpHeaders {
   Object? body = {'release': release};
   Object? githubBody = [];
   int githubStatus = 200;
+  String? location;
+  List<int> content = apk;
+  bool get isFile => !isGitHub && !calls.last.endsWith('/latest');
+  final accepts = <String>[];
+  String installer = 'installer';
+  bool allowed = false;
   bool get isGitHub => calls.last == 'GET $github';
   int status = 200, length = size;
   String etag = '"$hash"';
@@ -76,10 +89,15 @@ class _Server extends Fake implements HttpClient, HttpHeaders {
   @override
   void set(String name, Object value, {bool preserveHeaderCase = false}) {
     expect(name.toLowerCase(), isNot(anyOf('authorization', 'cookie')));
+    if (name.toLowerCase() == 'accept' && isFile) accepts.add(value.toString());
   }
 
   @override
-  String? value(String name) => name == HttpHeaders.etagHeader ? etag : null;
+  String? value(String name) => switch (name) {
+    HttpHeaders.etagHeader => etag,
+    HttpHeaders.locationHeader => location,
+    _ => null,
+  };
 
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async {
@@ -124,22 +142,52 @@ class _Reply extends Fake implements HttpClientResponse {
   HttpHeaders get headers => server;
 
   @override
+  Stream<List<int>> timeout(
+    Duration timeLimit, {
+    void Function(EventSink<List<int>>)? onTimeout,
+  }) => _stream.timeout(timeLimit, onTimeout: onTimeout);
+
+  Stream<List<int>> get _stream {
+    final bytes = server.isFile
+        ? server.content
+        : utf8.encode(
+            jsonEncode(server.isGitHub ? server.githubBody : server.body),
+          );
+    return Stream.fromIterable([
+      bytes.take(5).toList(),
+      bytes.skip(5).toList(),
+    ]);
+  }
+
+  @override
   StreamSubscription<List<int>> listen(
     void Function(List<int>)? onData, {
     Function? onError,
     void Function()? onDone,
     bool? cancelOnError,
   }) {
-    final bytes = utf8.encode(
-      jsonEncode(server.isGitHub ? server.githubBody : server.body),
+    return _stream.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
     );
-    return Stream.fromIterable([bytes.take(5).toList(), bytes.skip(5).toList()])
-        .listen(
-          onData,
-          onError: onError,
-          onDone: onDone,
-          cancelOnError: cancelOnError,
-        );
+  }
+}
+
+// Widget tests run on a virtual clock. Real file transfers run in the
+// integration tests below, outside the fake async zone.
+class _DownloadSpy extends AndroidUpdates {
+  _DownloadSpy(_Server server) : super(createClient: () => server);
+  final requested = <AndroidRelease>[];
+  @override
+  Future<String> openDownload(
+    AndroidRelease release, {
+    void Function(double)? onProgress,
+  }) async {
+    requested.add(release);
+    onProgress?.call(1);
+    return 'installer';
   }
 }
 
@@ -150,16 +198,35 @@ void main() {
   late _Server server;
   late AndroidUpdates updates;
   late List<MethodCall> opened;
+  late Directory root;
+  File downloaded() => File((opened.last.arguments as Map)['path'] as String);
+  void verifyInstall() {
+    expect(opened.single.method, 'installUpdate');
+    final file = downloaded();
+    expect(file.path, startsWith('${root.path}/xingzhi-update-'));
+    expect(file.path, endsWith('/update.apk'));
+    expect(file.readAsBytesSync(), apk);
+    expect(opened.single.arguments, {
+      'path': file.path,
+      'version': '1.0.2',
+      'code': 42,
+      'sha256': hash,
+    });
+  }
 
   setUp(() {
+    root = Directory.systemTemp.createTempSync('small-habits-apk-test-');
+    addTearDown(() => root.deleteSync(recursive: true));
     server = _Server();
     updates = AndroidUpdates(createClient: () => server);
     opened = [];
     bus.setMockMethodCallHandler(channel, (call) async {
       if (call.method == 'getAppVersion') return {'name': '1.0.1', 'code': 41};
-      expect(call.method, anyOf('openUpdateDownload', 'openGitHubDownload'));
+      if (call.method == 'getUpdateDirectory') return root.path;
+      if (call.method == 'canInstallUpdates') return server.allowed;
+      expect(call.method, 'installUpdate');
       opened.add(call);
-      return true;
+      return server.installer;
     });
   });
   tearDown(() => bus.setMockMethodCallHandler(channel, null));
@@ -243,8 +310,8 @@ void main() {
       expect(server.calls.skip(before), [
         ...firstSources,
         if (status >= 500) 'GET $legacyApi/latest',
-        'HEAD $url',
-        if (status >= 500) 'HEAD $legacyUrl',
+        'GET $url',
+        if (status >= 500) 'GET $legacyUrl',
       ]);
     }
     server.status = 200;
@@ -253,7 +320,7 @@ void main() {
     server.length++;
     server.etag = '"different"';
     await expectLater(updates.openDownload(update), throwsFormatException);
-    expect(server.calls.reversed.take(2), ['HEAD $url', 'HEAD $url']);
+    expect(server.calls.reversed.take(2), ['GET $url', 'GET $url']);
     expect(server.closed, server.calls.length);
     expect(opened, isEmpty);
   });
@@ -281,9 +348,8 @@ void main() {
       final update = (await updates.latest(41))!;
       expect(opened, isEmpty);
       await updates.openDownload(update);
-      expect(server.calls, [...allSources, 'HEAD $legacyUrl']);
-      expect(opened.single.arguments, {'id': id, 'legacy': true});
-      expect(opened.single.method, 'openUpdateDownload');
+      expect(server.calls, [...allSources, 'GET $legacyUrl']);
+      verifyInstall();
       expect(server.closed - closed, server.calls.length);
     }
   });
@@ -309,7 +375,7 @@ void main() {
     expect(opened, isEmpty);
   });
 
-  test('HEAD 双向切换以最终校验通过的源为准，校验失败不打开浏览器', () async {
+  test('GET 下载可双向切换，校验失败不启动安装', () async {
     for (final legacy in [false, true]) {
       final first = legacy ? legacyUrl : url;
       final second = legacy ? url : legacyUrl;
@@ -317,7 +383,7 @@ void main() {
         'release': {...release, 'downloadUrl': first},
       };
       server.onOpen = (call) {
-        if (call == 'HEAD $first' || legacy && call == 'GET $api/latest') {
+        if (call == 'GET $first' || legacy && call == 'GET $api/latest') {
           throw const SocketException('offline');
         }
       };
@@ -326,14 +392,13 @@ void main() {
       opened.clear();
       server.etag = '"different"';
       await expectLater(updates.openDownload(update), throwsFormatException);
-      expect(server.calls, ['HEAD $first', 'HEAD $second']);
+      expect(server.calls, ['GET $first', 'GET $second']);
       expect(opened, isEmpty);
       server.calls.clear();
       server.etag = '"$hash"';
       await updates.openDownload(update);
-      expect(server.calls, ['HEAD $first', 'HEAD $second']);
-      expect(opened.single.arguments, {'id': id, 'legacy': !legacy});
-      expect(opened.single.method, 'openUpdateDownload');
+      expect(server.calls, ['GET $first', 'GET $second']);
+      verifyInstall();
     }
   });
 
@@ -381,14 +446,152 @@ void main() {
     expect(update.size, size);
     expect(opened, isEmpty);
     await updates.openDownload(update);
-    expect(server.calls, ['GET $github', 'GET $github']);
-    expect(opened.single.method, 'openGitHubDownload');
-    expect(opened.single.arguments, {'version': '1.0.2', 'code': 42});
+    expect(server.calls, ['GET $github', 'GET $github', 'GET $githubAsset']);
+    expect(server.accepts, ['application/octet-stream']);
+    verifyInstall();
     expect((await updates.latest(42))?.code, 50);
     expect((await updates.latest(43))?.code, 50);
     expect(await updates.latest(50), isNull);
-    expect(server.calls.skip(2), [for (var i = 0; i < 3; i++) ...firstSources]);
+    expect(server.calls.skip(3), [for (var i = 0; i < 3; i++) ...firstSources]);
     expect(server.closed, server.calls.length);
+  });
+
+  test('GitHub 附件接口限流时应用内回退到下载直链，仅跟随可信 CDN，进度在摘要通过后完成', () async {
+    server.githubBody = [githubRelease()];
+    final update = (await updates.latest(41))!;
+    server.onOpen = (call) {
+      server.status = switch (call) {
+        'GET $githubAsset' => 429,
+        'GET $direct' => 302,
+        _ => 200,
+      };
+      server.location = cdn;
+    };
+    final progress = <double>[];
+    expect(
+      await updates.openDownload(update, onProgress: progress.add),
+      'installer',
+    );
+    expect(progress, [0, .5, 1]);
+    expect(server.calls, [
+      'GET $github',
+      'GET $github',
+      'GET $githubAsset',
+      'GET $direct',
+      'GET $cdn',
+    ]);
+    expect(server.closed, server.calls.length);
+    verifyInstall();
+  });
+
+  test('属性：恶意跳转、端口、降级、循环跳转和无效状态均不创建可安装文件', () async {
+    server.githubBody = [githubRelease()];
+    final update = (await updates.latest(41))!;
+    for (final location in [
+      null,
+      '',
+      'https://evil.example/apk',
+      'http://objects.githubusercontent.com/file',
+      'https://release-assets.githubusercontent.com.attacker.example/file',
+      'https://user@release-assets.githubusercontent.com/file',
+      'https://release-assets.githubusercontent.com@attacker.example/file',
+      'https://release-assets.githubusercontent.com:443/file',
+      'https://release-assets.githubusercontent.com:1234/file',
+      'https://objects.githubusercontent.com/file#fragment',
+    ]) {
+      server.status = 302;
+      server.location = location;
+      server.calls.clear();
+      await expectLater(updates.openDownload(update), throwsFormatException);
+      expect(server.calls, ['GET $github', 'GET $githubAsset']);
+      expect(root.listSync(), isEmpty);
+    }
+    server.location = cdn;
+    server.calls.clear();
+    await expectLater(updates.openDownload(update), throwsFormatException);
+    expect(server.calls, [
+      'GET $github',
+      'GET $githubAsset',
+      'GET $cdn',
+      'GET $cdn',
+    ]);
+    expect(opened, isEmpty);
+  });
+
+  test('属性：两个来源都检查实际长度和 SHA-256，失败删除临时目录且进度不能完成', () async {
+    for (final github in [true, false]) {
+      server.githubBody = github ? [githubRelease()] : [];
+      final update = (await updates.latest(41))!;
+      for (final bytes in [
+        <int>[],
+        apk.sublist(1),
+        [...apk, 1],
+        apk.reversed.toList(),
+      ]) {
+        server.content = bytes;
+        server.length = -1;
+        final progress = <double>[];
+        await expectLater(
+          updates.openDownload(update, onProgress: progress.add),
+          throwsFormatException,
+        );
+        expect(progress, isNot(contains(1)));
+        expect(root.listSync(), isEmpty);
+        expect(opened, isEmpty);
+      }
+    }
+  });
+
+  test('等待授权时复用已校验的文件，拒绝并发请求，授权成功只唤起一次安装', () async {
+    final update = (await updates.latest(41))!;
+    server.installer = 'permission';
+    final active = updates.openDownload(update);
+    await expectLater(updates.openDownload(update), throwsStateError);
+    expect(await active, 'permission');
+    expect(updates.awaitingPermission, isTrue);
+    final path = downloaded().path;
+    expect(await updates.resumeInstall(), 'permission');
+    expect(opened, hasLength(1));
+    server.allowed = true;
+    server.installer = 'installer';
+    expect(await updates.resumeInstall(), 'installer');
+    expect(downloaded().path, path);
+    expect(opened, hasLength(2));
+    expect(updates.awaitingPermission, isFalse);
+    await expectLater(updates.resumeInstall(), throwsStateError);
+    expect(server.calls, [...firstSources, 'GET $url']);
+  });
+
+  test('授权后已篡改的缓存或系统安装异常，均不遗留安装包', () async {
+    final update = (await updates.latest(41))!;
+    server.installer = 'permission';
+    await updates.openDownload(update);
+    await downloaded().writeAsBytes(apk.reversed.toList());
+    server.allowed = true;
+    await expectLater(updates.resumeInstall(), throwsFormatException);
+    expect(opened, hasLength(1));
+    expect(updates.awaitingPermission, isFalse);
+    expect(root.listSync(), isEmpty);
+    server.installer = 'failed';
+    await expectLater(updates.openDownload(update), throwsFormatException);
+    expect(root.listSync(), isEmpty);
+  });
+
+  test('只回收旧的专属缓存，保留可能仍在安装的文件及无关目录', () async {
+    final update = (await updates.latest(41))!;
+    await updates.openDownload(update);
+    final first = downloaded();
+    final unrelated = await root.createTemp('other-');
+    await updates.openDownload(update);
+    expect(first.existsSync(), isTrue);
+    final later = AndroidUpdates(
+      createClient: () => server,
+      now: () => DateTime.now().add(const Duration(days: 2)),
+    );
+    await later.openDownload(update);
+    expect(first.existsSync(), isFalse);
+    expect(unrelated.existsSync(), isTrue);
+    expect(downloaded().existsSync(), isTrue);
   });
 
   test('GitHub 只有草稿、无附件或来源及摘要不符时，不得报告已是最新', () async {
@@ -657,7 +860,7 @@ void main() {
     await t.tap(find.text('检查更新'));
     await t.pumpAndSettle();
     server.githubBody = [];
-    await t.tap(find.text('前往下载'));
+    await t.tap(find.text('立即更新'));
     await t.pumpAndSettle();
     expect(badge, findsNothing);
     expect(find.text('此版本已下架，请重新检查更新'), findsOneWidget);
@@ -689,25 +892,26 @@ void main() {
     expect(opened, isEmpty);
   });
 
-  testWidgets('后台也能触发更新图标，点按检查后可取消，确认时只传 ID 和来源标记给系统', (t) async {
+  testWidgets('后台也能触发更新图标，取消不下载，确认后触发应用内更新', (t) async {
+    final spy = _DownloadSpy(server);
+    updates = spy;
     await mount(t);
     expect(server.calls, firstSources);
     expect(badge, findsOneWidget);
-    for (final action in ['取消', '前往下载']) {
+    for (final action in ['取消', '立即更新']) {
       await t.tap(find.text('检查更新'));
       await t.pumpAndSettle();
       expect(find.text('发现新版本 1.0.2'), findsOneWidget);
       expect(find.textContaining('优化打卡'), findsOneWidget);
       expect(opened, isEmpty);
+      expect(find.textContaining('浏览器'), findsNothing);
+      expect(spy.requested, isEmpty);
       await t.tap(find.text(action));
       await t.pumpAndSettle();
     }
-    expect(server.calls, [
-      for (var i = 0; i < 3; i++) ...firstSources,
-      'HEAD $url',
-    ]);
-    expect(opened.single.method, 'openUpdateDownload');
-    expect(opened.single.arguments, {'id': id, 'legacy': false});
+    expect(server.calls, [for (var i = 0; i < 3; i++) ...firstSources]);
+    expect(spy.requested.single.id, id);
+    expect(spy.requested.single.sha256, hash);
   });
 
   testWidgets('检查期间重复点按不会并发请求，超时释放后可以重试', (t) async {

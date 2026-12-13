@@ -32,6 +32,7 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
   AppState get state => widget.state;
   bool busy = false;
   bool checking = false;
+  int? downloadPercent;
   late final updates = widget.updates ?? AndroidUpdates();
   late Future<InstalledVersion> version = updates.installed();
 
@@ -51,9 +52,39 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && !checking) {
-      unawaited(_refreshBadge());
+      unawaited(
+        updates.awaitingPermission ? _resumeInstall() : _refreshBadge(),
+      );
     }
   }
+
+  Future<void> _resumeInstall() async {
+    setState(() {
+      checking = true;
+      downloadPercent = 100;
+    });
+    try {
+      final result = await updates.resumeInstall();
+      if (mounted && result == 'permission') {
+        notice(context, '未获得安装权限，可点「检查更新」重试');
+      }
+    } catch (_) {
+      if (mounted) notice(context, '无法继续安装，请重新检查更新');
+    } finally {
+      if (mounted) _finishCheck();
+    }
+  }
+
+  void _finishCheck() => setState(() {
+    checking = false;
+    downloadPercent = null;
+  });
+
+  String get _updateTitle => switch (downloadPercent) {
+    100 => '正在验证安装包…',
+    final int percent => '正在下载更新  $percent%',
+    null => checking ? '正在检查更新…' : '检查更新',
+  };
 
   Future<void> _refreshBadge() async {
     final before = updates.available;
@@ -86,22 +117,34 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
       final accepted = await confirm(
         context,
         '发现新版本 ${update.version}',
-        '${update.notes}\n\n$source将在浏览器中下载 $size MB 的安装包。',
-        action: '前往下载',
+        '${update.notes}\n\n$source$size MB\n下载完成后将自动打开系统安装界面。',
+        action: '立即更新',
       );
       if (!accepted || !mounted) return;
       opening = true;
-      await updates.openDownload(update);
+      setState(() => downloadPercent = 0);
+      await updates.openDownload(
+        update,
+        onProgress: (value) {
+          final percent = (value * 100).round();
+          if (mounted && downloadPercent != percent) {
+            setState(() => downloadPercent = percent);
+          }
+        },
+      );
     } catch (error) {
       if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
       notice(context, switch (error) {
         GitHubReleaseMissing() when opening => '此版本已下架，请重新检查更新',
         GitHubReleaseMissing() => 'GitHub 暂无可用版本，备用服务暂时无法连接',
         TimeoutException() || SocketException() => '无法连接更新服务，请检查网络后重试',
+        PlatformException(:final message) when opening =>
+          message ?? '无法开始安装，请重试',
+        FormatException() when opening => '安装包已变更或校验失败，请重新检查更新',
         _ => opening ? '暂时无法下载，请重新检查更新' : '检查更新失败，请稍后重试',
       });
     } finally {
-      if (mounted) setState(() => checking = false);
+      if (mounted) _finishCheck();
     }
   }
 
@@ -481,7 +524,7 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                   children: [
                     row(
                       Icons.system_update_rounded,
-                      checking ? '正在检查更新…' : '检查更新',
+                      _updateTitle,
                       checking || loading ? null : () => checkUpdate(local),
                       available: updates.available,
                     ),
