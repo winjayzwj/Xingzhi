@@ -1,0 +1,379 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../app/app_state.dart';
+import '../core/app_identity.dart';
+import '../core/data/data_file_service.dart';
+import '../core/notifications/notification_service.dart';
+import '../domain/backup_rules.dart';
+import '../domain/cycle.dart';
+import '../domain/models.dart';
+import 'common.dart';
+import 'habits.dart';
+
+String _csv(HabitBackup data) => exportEventsCsv(data.habits, data.events);
+
+class ProfilePage extends StatefulWidget {
+  const ProfilePage({super.key, required this.state});
+  final AppState state;
+
+  @override
+  State<ProfilePage> createState() => _ProfilePageState();
+}
+
+class _ProfilePageState extends State<ProfilePage> {
+  final files = DataFileService();
+  AppState get state => widget.state;
+  bool busy = false;
+
+  Future<void> changeAppearance(Future<void> update) async {
+    try {
+      await update;
+    } catch (_) {
+      if (mounted) notice(context, '外观设置未能保存，请重试');
+    }
+  }
+
+  Future<void> run(Future<void> Function() action) async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      await action();
+    } catch (e) {
+      if (!mounted) return;
+      notice(context, switch (e) {
+        FormatException(:final message) => message,
+        PlatformException(:final message) => message ?? '系统暂时无法执行此操作',
+        _ => '操作未完成，请稍后重试',
+      });
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> export({required bool csv}) async {
+    final date = dateKeyLocal(DateTime.now());
+    final content = await compute(csv ? _csv : encodeBackup, state.backup);
+    if (!mounted) return;
+    final saved = await files.saveText(
+      filename: csv
+          ? '$androidAppName-记录-$date.csv'
+          : '$androidAppName-备份-$date.json',
+      content: content,
+      mimeType: csv ? 'text/csv' : 'application/json',
+    );
+    if (saved != null && mounted) {
+      notice(context, csv ? '已导出打卡记录' : '已保存 JSON 备份');
+    }
+  }
+
+  Future<void> restore() async {
+    final text = await files.pickText();
+    if (text == null || !mounted) return;
+    final HabitBackup data;
+    try {
+      data = await compute(decodeBackup, text);
+    } on FormatException catch (e) {
+      throw FormatException('请选择「$androidAppName」导出的 JSON 备份。\n${e.message}');
+    }
+    if (!mounted) return;
+    final date = dateKeyLocal(
+      DateTime.fromMillisecondsSinceEpoch(data.exportedAt),
+    );
+    final dates = data.planner['dates']?.length ?? 0;
+    final sessions = data.planner['sessions']?.length ?? 0;
+    var preferences = false;
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('恢复备份？'),
+        scrollable: true,
+        insetPadding: const EdgeInsets.all(16),
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 12,
+          children: [
+            Text(
+              '$date 导出\n${data.habits.length} 个习惯、${data.events.length} 条记录、${data.reminders.length} 个提醒、$dates 个倒数日和 $sessions 轮计时。',
+            ),
+            const Text('将追加到本机，保留已有记录。重复恢复会产生副本。'),
+            StatefulBuilder(
+              builder: (_, update) => CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text('同时恢复外观和默认页面'),
+                value: preferences,
+                onChanged: (on) => update(() => preferences = on ?? false),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('确认追加'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true || !mounted) return;
+    await state.restoreBackup(data, restorePreferences: preferences);
+    if (mounted) {
+      notice(
+        context,
+        '已恢复 ${data.habits.length} 个习惯和 ${data.events.length} 条记录',
+      );
+    }
+  }
+
+  Widget row(
+    IconData icon,
+    String title,
+    VoidCallback tap, {
+    String? subtitle,
+  }) => ListTile(
+    contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+    minTileHeight: subtitle == null ? kMinInteractiveDimension : null,
+    leading: Icon(icon),
+    title: subtitle == null
+        ? FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: AlignmentDirectional.centerStart,
+            child: Text(
+              title,
+              style: Theme.of(context).textTheme.bodyMedium,
+              maxLines: 1,
+              softWrap: false,
+            ),
+          )
+        : Text(title),
+    subtitle: subtitle == null ? null : Text(subtitle),
+    trailing: const Icon(Icons.chevron_right_rounded),
+    onTap: busy ? null : tap,
+  );
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: state,
+    builder: (context, _) {
+      final text = Theme.of(context).textTheme;
+      final active = state.activeHabits.length;
+      final capability = state.notificationCapability;
+      const panelPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 12);
+      const themes = {
+        XingzhiThemePreference.system: '跟随系统',
+        XingzhiThemePreference.light: '浅色',
+        XingzhiThemePreference.dark: '深色',
+      };
+      return ListView(
+        key: const PageStorageKey('android-profile'),
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 108),
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text('我的', style: text.headlineMedium)),
+              const HabitLogo(size: 42),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Panel(
+            padding: panelPadding,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                row(
+                  Icons.checklist_rounded,
+                  '习惯管理',
+                  () => manageHabits(context, state),
+                  subtitle:
+                      '进行中 $active 项 · 已归档 ${state.habits.length - active} 项',
+                ),
+                const Divider(),
+                Text('外观', style: text.titleMedium),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final t in themes.entries)
+                      ChoiceChip(
+                        label: Text(t.value),
+                        selected: t.key == state.preferences.themeMode,
+                        onSelected: busy
+                            ? null
+                            : (on) {
+                                if (on) changeAppearance(state.setTheme(t.key));
+                              },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text('主题色', style: text.titleMedium),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    for (final palette in PandaPalette.values)
+                      Expanded(
+                        child: _PaletteOption(
+                          palette: palette,
+                          selected: palette == state.preferences.palette,
+                          onTap: busy
+                              ? null
+                              : () =>
+                                    changeAppearance(state.setPalette(palette)),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Panel(
+            padding: panelPadding,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('通知与提醒', style: text.titleMedium),
+                const SizedBox(height: 6),
+                Text(switch (capability) {
+                  PermissionCapability.available => '已开启通知，提醒时间可在习惯里设置。',
+                  PermissionCapability.degraded =>
+                    '通知已开启，提醒可能延迟。可检查精确闹钟权限和系统时区。',
+                  PermissionCapability.unavailable =>
+                    '通知暂不可用，请在系统中允许「$androidAppName」发送通知。',
+                }, style: text.bodyMedium),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    if (capability != PermissionCapability.available)
+                      FilledButton.tonal(
+                        onPressed: busy
+                            ? null
+                            : () => run(() async {
+                                await state.requestNotificationPermission();
+                              }),
+                        child: Text(
+                          capability == PermissionCapability.degraded
+                              ? '检查权限'
+                              : '开启通知',
+                        ),
+                      ),
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => run(openNotificationSettings),
+                      child: const Text('系统设置'),
+                    ),
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => run(state.refreshNotifications),
+                      child: const Text('刷新状态'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Panel(
+            padding: panelPadding,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('数据与备份', style: text.titleMedium),
+                const SizedBox(height: 6),
+                if (busy) const LinearProgressIndicator(),
+                row(
+                  Icons.file_download_outlined,
+                  '导出 JSON 备份',
+                  () => run(() => export(csv: false)),
+                ),
+                row(
+                  Icons.table_chart_outlined,
+                  '导出 CSV 表格',
+                  () => run(() => export(csv: true)),
+                ),
+                row(Icons.restore_rounded, '恢复备份', () => run(restore)),
+              ],
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+class _PaletteOption extends StatelessWidget {
+  const _PaletteOption({
+    required this.palette,
+    required this.selected,
+    required this.onTap,
+  });
+  final PandaPalette palette;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final (:label, :background, :accent) = palette.tones(dark);
+    final outline = theme.colorScheme.outlineVariant;
+    return Semantics(
+      button: true,
+      selected: selected,
+      inMutuallyExclusiveGroup: true,
+      child: InkWell(
+        key: ValueKey('palette-${palette.name}'),
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Column(
+            spacing: 6,
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: background,
+                  border: Border.all(
+                    width: selected ? 2 : 1,
+                    color: selected ? accent : outline.withValues(alpha: .65),
+                  ),
+                ),
+                child: CircleAvatar(
+                  radius: 14,
+                  backgroundColor: accent,
+                  child: selected
+                      ? Icon(
+                          Icons.check_rounded,
+                          color: dark ? background : Colors.white,
+                          size: 20,
+                        )
+                      : null,
+                ),
+              ),
+              Text(
+                label,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: selected ? accent : theme.colorScheme.onSurfaceVariant,
+                  fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

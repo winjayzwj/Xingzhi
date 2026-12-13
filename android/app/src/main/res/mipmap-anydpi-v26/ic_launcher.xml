@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background>
+        <shape android:shape="rectangle">
+            <gradient android:angle="270" android:startColor="#F3F7FF" android:endColor="#B4CAF1" />
+        </shape>
+    </background>
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <monochrome>
+        <inset android:drawable="@drawable/ic_notification" android:inset="21%" />
+    </monochrome>
+</adaptive-icon>

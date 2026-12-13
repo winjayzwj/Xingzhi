@@ -46,3 +46,9 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Track only the two shared verification reports from local docs.
+!/docs/
+/docs/*
+!/docs/invariants.md
+!/docs/verification.md

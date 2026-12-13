@@ -1,0 +1,429 @@
+/* Glisse draws the controls. The page supplies a neutral accent in both appearances. */
+:root {
+  --page: #f5f5f5;
+  --ink: #171717;
+  --muted: #535353;
+  --mountains: url(../../assets/logo/yunshan.webp);
+  --mountain-opacity: .48;
+  --cover-opacity: .93;
+  --panel-glass: rgb(255 255 255 / .60);
+  --cover-glass: rgb(255 255 255 / .46);
+  --floating-glass: rgb(251 251 251 / .74);
+  --panel-shine: .55;
+  --heading-size: 1.1875rem;
+  --caption-size: .8125rem;
+  --panel-gap: clamp(16px,2vw,24px);
+  --gutter: max(clamp(16px,3vw,32px),env(safe-area-inset-left),env(safe-area-inset-right));
+  --lg-muted: var(--muted);
+  --lg-surface: rgb(250 250 250 / .94);
+  --lg-fill: #202020;
+  --lg-on: #383838;
+  --lg-destructive: var(--lg-fill);
+  --display: "XingzhiDisplay","Songti SC","STSong",serif;
+  color-scheme: light;
+  accent-color: var(--ink);
+  color: var(--ink);
+  background: var(--page);
+  font: 100%/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme=dark] {
+  --page: #000000;
+  --ink: #f5f5f5;
+  --muted: #c1c1c1;
+  --mountain-opacity: .27;
+  --cover-opacity: .36;
+  --panel-glass: rgb(36 36 36 / .68);
+  --cover-glass: rgb(28 28 28 / .53);
+  --floating-glass: rgb(39 39 39 / .84);
+  --panel-shine: .32;
+  --lg-surface: rgb(28 28 28 / .94);
+  /* Glisse uses white labels on filled buttons in either appearance. */
+  --lg-fill: #595959;
+  --lg-on: #707070;
+  color-scheme: dark;
+}
+.navigation,.cover-meter,.habit-state,.day-progress,.xz-detail-summary {
+  --lg-fill: var(--ink);
+}
+
+* { box-sizing: border-box }
+body { margin: 0; min-width: 280px; padding-inline: var(--gutter) }
+/* Keep both ridges in view, even when the phone is upright. */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  body::before {
+    content: "";
+    position: fixed; inset: 0; z-index: -1; pointer-events: none;
+    background: var(--mountains) center / 100% 100% no-repeat;
+    opacity: var(--mountain-opacity);
+  }
+  :root[data-theme=dark] body::before {
+    background-image: linear-gradient(#000b, transparent 66%), var(--mountains);
+  }
+  @media (max-aspect-ratio: 4/5) {
+    body::before {
+      top: auto;
+      height: min(80%, 126vw);
+      background-size: 130% 100%;
+      -webkit-mask-image: linear-gradient(transparent, black 24%);
+      mask-image: linear-gradient(transparent, black 24%);
+    }
+  }
+}
+.workspace .lg-glass:where([data-variant=regular]) {
+  --lg-glass: var(--panel-glass);
+  --lg-rim-shine: var(--panel-shine);
+}
+.workspace .day-cover[data-variant=regular] {
+  --lg-glass: var(--cover-glass);
+  --lg-blur: 26px;
+}
+.navigation { --lg-field-glass: var(--floating-glass); --lg-blur: 22px }
+.workspace .lg-menu-surface { --lg-glass: var(--lg-surface); --lg-blur: 22px }
+.toast[data-variant=regular] { --lg-glass: var(--floating-glass); --lg-blur: 22px }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root, :root[data-theme] {
+    --panel-glass: Canvas;
+    --cover-glass: Canvas;
+    --floating-glass: Canvas;
+  }
+}
+h1,h2,h3,p,ul { margin: 0 }
+h1,h2,h3 { text-wrap: balance }
+.masthead { padding-top: env(safe-area-inset-top) }
+.mastinner,.workspace { max-width: 1120px; margin-inline: auto }
+.mastinner {
+  min-height: 92px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 14px;
+}
+.brand { display: inline-flex; width: max-content; align-items: center; gap: 8px; font: 700 1.65rem/1 var(--display); letter-spacing: .03em }
+@supports (mask-image: none) or (-webkit-mask-image: none) {
+  .brand-emblem {
+    --mark: url(../../assets/logo/xingzhi.svg);
+    width: 1.44em;
+    height: 1.44em;
+    background-color: currentColor;
+    -webkit-mask: var(--mark) center / contain no-repeat;
+    mask: var(--mark) center / contain no-repeat;
+  }
+  @media (forced-colors: active) {
+    .brand-emblem { forced-color-adjust: none; background-color: CanvasText }
+  }
+}
+.theme-toggle.lg-button { justify-self: end; --lg-control-size: 44px }
+.workspace { margin-block: 12px 52px }
+/* One Glisse tab list, with a separate action outside its sliding selection. */
+.navigation {
+  --dock-size: 56px;
+  --dock-gap: 10px;
+  display: flex; align-items: center; gap: var(--dock-gap); margin-top: 8px;
+}
+.navigation .lg-tab-bar[data-icons] {
+  --lg-tab-height: calc(var(--dock-size) - 8px);
+  --lg-tab-width: clamp(44px,calc((100vw - 2 * var(--gutter) - var(--dock-size) - var(--dock-gap) - 8px) / 4),76px);
+  --lg-tab-well: var(--ink);
+  --lg-tab-selection: transparent;
+  --lg-tab-selected: var(--page);
+}
+.navigation .lg-tab-bar[data-icons][data-lifted] { --lg-tab-selected: var(--ink) }
+@media (forced-colors: active) {
+  .navigation .lg-tab[aria-selected=true] { outline: 2px solid Highlight; outline-offset: -3px }
+  .navigation .lg-tab-tint { --lg-tab-well: Highlight; --lg-tab-selected: HighlightText; forced-color-adjust: none }
+}
+.navigation .lg-tab-label {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  white-space: nowrap; clip-path: inset(50%);
+}
+.navigation .create-habit.lg-button { --lg-control-size: var(--dock-size); color: var(--ink) }
+.navigation .create-habit > svg { width: 28px; height: 28px }
+.navigation :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px }
+.navigation .lg-tab:focus-visible { outline-offset: -3px }
+@media (prefers-reduced-motion: no-preference) {
+  .create-habit svg { transition: transform 220ms cubic-bezier(.22,1,.36,1) }
+  .create-habit:active svg { transform: scale(.82) }
+  .create-habit[data-adding] svg { transform: rotate(45deg) }
+  .navigation .selected-glyph { animation: tab-select 230ms cubic-bezier(.2,.7,.3,1) }
+  .toast { animation: toast-in 190ms cubic-bezier(.22,1,.36,1) }
+  .record-btn .check-mark { animation: tab-select 230ms cubic-bezier(.2,.7,.3,1) }
+}
+@keyframes tab-select {
+  0% { transform: scale(.88) }
+  55% { transform: translateY(-1.5px) scale(1.07) }
+  100% { transform: none }
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(6px) scale(.97) }
+}
+
+.dashboard-columns {
+  display: grid;
+  grid-template-columns: minmax(0,1.85fr) minmax(320px,1fr);
+  gap: var(--panel-gap);
+}
+.main-pane { grid-column: 1; grid-row: 2; container: habits / inline-size }
+.dashboard-columns > * { min-width: 0 }
+.day-cover,.habit-sheet,.rhythm-card,.empty-card,.rest-card,.toast { border-radius: 24px }
+.day-cover {
+  display: grid; grid-template-columns: minmax(0,.95fr) minmax(0,1.05fr); align-items: center;
+}
+.day-cover::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--mountains) center / 100% 100% no-repeat;
+  opacity: var(--cover-opacity);
+  -webkit-mask-image: linear-gradient(to right, transparent 24%, black 69%);
+  mask-image: linear-gradient(to right, transparent 24%, black 69%);
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  body::before,.day-cover::before { display: none }
+}
+.cover-copy { position: relative; padding: 24px 0 26px clamp(20px,3vw,36px); min-width: 0 }
+.cover-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.cover-date { width: min(156px,100%) }
+.day-cover h1,.secondary-page h1 {
+  font: 700 clamp(2rem,1.25rem + 2.6vw,3.5rem)/1.2 var(--display); letter-spacing: -.04em;
+}
+.day-cover h1 { margin: 10px 0 12px }
+.cover-summary { display: flex; align-items: baseline; gap: 8px; font-size: var(--caption-size) }
+.cover-summary strong { font-size: 1.5rem; font-weight: 650; line-height: 1.2; white-space: nowrap }
+.cover-summary strong span { font-size: 1rem; color: var(--muted); font-weight: 500 }
+.day-cover .cover-meter { width: min(100%,14rem); margin-top: 10px }
+
+.list-title,.panel-heading,.rail-legend {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+}
+.list-title,aside>.panel-heading { min-height: 40px; flex-wrap: wrap; margin-bottom: 12px }
+.list-title h2 { margin-inline-end: auto }
+.list-title h2,.panel-heading h2 {
+  font-size: var(--heading-size); line-height: 1.35; font-weight: 650; letter-spacing: -.02em;
+}
+.panel-heading h2 { display: flex; align-items: center; gap: 8px }
+.habit-sheet {
+  --object-size: 54px;
+  --object-gap: 10px;
+  --text-inset: calc(8px + var(--object-size) + var(--object-gap));
+  padding: 4px 20px 4px 10px;
+}
+.habit-grid { padding: 0; list-style: none }
+.habit-card {
+  display: grid; align-items: center; padding-block: 12px; position: relative;
+}
+.habit-card {
+  grid-template-columns: minmax(0,1fr) auto auto;
+  column-gap: 8px;
+}
+.habit-card .habit-state {
+  grid-column: 1; grid-row: 2; margin-inline-start: var(--text-inset);
+  width: calc(100% - var(--text-inset) - 8px); max-width: 150px;
+}
+.record-btn,.row-menu { grid-row: 1 / 3 }
+.habit-card .record-btn { grid-column: 2; min-width: 100px; padding-inline: 12px; font-weight: 550 }
+.row-menu { grid-column: 3 }
+.habit-card+.habit-card::before {
+  content: ""; position: absolute; inset: 0 0 auto var(--text-inset);
+  height: 1px; background: var(--lg-separator);
+}
+.habit-card:focus-within,.list-title:focus-within { position: relative; z-index: 2 }
+.habit-card h3 { font-size: 1rem; min-width: 0 }
+.habit-open[data-size=lg] { cursor: pointer; gap: var(--object-gap,10px) }
+.habit-symbol { flex: none; width: var(--object-size); height: var(--object-size) }
+.habit-symbol svg { display: block; width: 100%; height: 100% }
+.habit-open > .habit-info:last-child {
+  display: grid; gap: 4px; white-space: normal; overflow-wrap: anywhere; line-height: 1.4;
+}
+.habit-info strong { font-weight: 600 }
+.habit-info strong,.xz-table .xz-link > span:last-child {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; white-space: normal;
+}
+.habit-sub,.rail-legend,.date-range,.rhythm-day>span {
+  color: var(--muted); font-size: var(--caption-size); font-weight: 400;
+}
+.habit-sub,.habit-sub>span { display: flex; align-items: center; gap: 4px }
+.habit-sub { flex-wrap: wrap; column-gap: 8px }
+.habit-sub>span:first-child { display: inline; text-wrap: pretty }
+.rhythm-card,.rest-card { padding: 20px }
+.rhythm-card { display: flex; flex-direction: column; justify-content: space-between; gap: 14px }
+.week-nav { display: flex; gap: 8px }
+.left-arrow-icon { transform: rotate(180deg) }
+.date-range { margin-top: 2px }
+.rhythm-bars { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: 4px }
+.rhythm-day { display: grid; justify-items: center; align-content: end; gap: 7px }
+.rhythm-day .day-progress { max-width: 32px }
+.rail-legend b { color: var(--ink); font-size: 1rem }
+.empty-card { padding: 24px; display: grid; justify-items: center; gap: 13px }
+.empty-card h3 { font-size: 1rem }
+
+.rest-card { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 16px }
+.rest-card .panel-heading { width: 100% }
+.boot { min-height: 80vh; min-height: 80dvh; display: grid; align-content: center; justify-items: center; gap: 20px; padding: 20px }
+.boot .brand { flex-direction: column; font-size: 2rem; letter-spacing: .1em }
+.boot .brand-emblem { width: 3.5em; height: 3.5em }
+.toast-layer {
+  position: fixed; z-index: 100; bottom: max(22px,env(safe-area-inset-bottom)); left: 50%;
+  transform: translateX(-50%); width: max-content; max-width: calc(100% - 24px);
+  overflow-wrap: anywhere; pointer-events: none; text-align: center;
+}
+.toast { padding: 10px 18px; min-width: 132px; font-size: .875rem }
+
+/* Older WebKit keeps the compact row with progress under the name. */
+@container habits (min-width: 34rem) {
+  .habit-card {
+    grid-template-columns: minmax(0,1fr) minmax(72px,21%) auto auto;
+    column-gap: 14px;
+  }
+  .habit-card .habit-state {
+    grid-column: auto; grid-row: auto; margin-inline-start: 0; width: 100%;
+  }
+  .habit-card .record-btn,.row-menu { grid-area: auto }
+  .habit-card .record-btn { margin-inline-start: 10px }
+}
+@media (max-width: 840px) {
+  .dashboard-columns { grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start }
+  .day-cover,.main-pane { grid-column: 1 / -1 }
+  .day-cover h1 { font-size: clamp(1.875rem,1.1rem + 4vw,3rem) }
+  .cover-copy { padding-block: 18px }
+}
+@media (max-width: 720px), (pointer: coarse) and (max-height: 500px) and (max-width: 960px) {
+  html {
+    --bottom-inset: env(safe-area-inset-bottom,0px);
+    /* Keep the home indicator clear, reclaiming at most 14px of its margin. */
+    --dock-bottom: max(3px,min(16px,var(--bottom-inset)),var(--bottom-inset) - 14px);
+    --dock-space: calc(76px + var(--dock-bottom));
+    scroll-padding-bottom: var(--dock-space);
+  }
+  .mastinner { min-height: 64px; grid-template-columns: 1fr auto }
+  .brand { font-size: 1.42rem; gap: 6px }
+  .navigation { position: fixed; z-index: 20; bottom: var(--dock-bottom); left: 50%; transform: translateX(-50%); margin: 0 }
+  .navigation::before {
+    content: ""; position: absolute; pointer-events: none; z-index: -1;
+    top: -16px; bottom: calc(0px - var(--dock-bottom)); left: 50%; width: 100vw; transform: translateX(-50%);
+    background: linear-gradient(transparent, var(--page) 48%);
+  }
+  .workspace { margin-block: 4px var(--dock-space) }
+  .toast-layer { bottom: var(--dock-space) }
+}
+@media (max-width: 720px) {
+  .dashboard-columns { grid-template-columns: minmax(0,1fr); row-gap: 12px }
+  .day-cover { grid-template-columns: minmax(0,1.08fr) minmax(0,.92fr) }
+  .day-cover h1 { margin: 7px 0 8px }
+  .cover-copy { padding-block: 14px }
+  .cover-summary { gap: 6px }
+  .cover-summary strong { font-size: 1.25rem }
+  .day-cover .cover-meter { width: min(100%,9.75rem); margin-top: 7px }
+  .list-title,aside>.panel-heading { margin-bottom: 8px }
+  .rhythm-card { padding: 12px 16px; gap: 5px }
+  .rhythm-period { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px }
+  .rhythm-day { gap: 4px }
+}
+@media (max-width: 460px) {
+  :root { --heading-size: 1.125rem }
+  .list-filter.lg-segmented { --lg-tab-width: clamp(54px,33vw - 56px,78px) }
+  .habit-sheet { --object-size: 44px; --object-gap: 6px; padding-inline: 4px 12px }
+  .habit-card { padding-block: 7px; column-gap: 6px }
+  .habit-card .record-btn { min-width: 88px; padding-inline: 8px; gap: 6px }
+  .cover-copy { padding-inline-start: 16px }
+}
+@media (max-width: 365px) {
+  :root { --gutter: max(12px,env(safe-area-inset-left),env(safe-area-inset-right)) }
+  .habit-sheet { --object-size: 38px }
+  .habit-card .habit-open { padding-inline-end: 0 }
+  .habit-card .record-btn > svg { display: none }
+  .habit-card .record-btn { min-width: 66px }
+  .cover-copy { padding-inline-start: 12px }
+  .list-title { gap: 5px }
+  .rhythm-card { padding-inline: 12px }
+}
+@media (pointer: coarse) {
+  .habit-card .record-btn,.list-title .lg-menu,.row-menu { --lg-control-size: 44px }
+  .main-pane .lg-menu-item { min-height: 44px }
+  .list-filter.lg-segmented { --lg-tab-height: 40px }
+  .week-nav button::before,.rhythm-day button::before,.list-filter [role=radio]::before {
+    content: ""; position: absolute; inset: -6px 0;
+  }
+}
+
+[data-dialog-polyfill] dialog:not([open]) { display: none }
+[data-dialog-polyfill] dialog+.backdrop,[data-dialog-polyfill] ._dialog_overlay { position: fixed; inset: 0 }
+
+/* The mountains stay still. Time is drawn with the same ink as the page. */
+.habit-group + .habit-group { margin-top: 24px }
+.cover-tools {
+  position: relative; display: flex; flex-direction: column; justify-content: space-between;
+  align-items: flex-end; align-self: stretch; padding: clamp(16px,3vw,28px); gap: 12px; min-width: 0;
+}
+.cover-tools .lg-button { --lg-glass: var(--floating-glass); --lg-control-size: 44px; max-width: 100%; font-size: .875rem }
+.cover-tools .date-shortcut { height: auto; min-height: 44px; padding-block: 6px }
+.date-summary { display: grid; min-width: 0; line-height: 1.45; font-weight: 500; font-size: .8125rem }
+.date-summary span, .session-row strong, .date-info strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+.date-summary b { font-size: .94rem }
+.plan-panel,.focus-face,.focus-stats { border-radius: 24px; padding: clamp(18px,2.2vw,28px); min-width: 0 }
+.dates-aside .plan-panel { padding: 10px }
+.date-list { min-width: 0 }
+.date-list button { min-width: 0; gap: 10px; padding-block: 12px }
+.date-list button+button { border-top: 1px solid var(--lg-separator) }
+.date-info { text-align: start; display: grid; min-width: 0; margin-inline-end: auto; gap: 4px }
+.date-info strong { font-size: 1rem; font-weight: 600 }
+.date-info small,.session-row span,.focus-stats span { color: var(--muted); font-size: .8125rem }
+.date-list b { white-space: nowrap; font-size: .9375rem }
+.focus-page,.focus-layout,.focus-options,.plan-panel,.focus-face {
+  display: grid; grid-template-columns: minmax(0,1fr); gap: var(--panel-gap);
+}
+.focus-layout { grid-template-columns: minmax(0,1.6fr) minmax(320px,1fr) }
+.focus-options,.plan-panel { align-content: start; min-width: 0 }
+.plan-panel { gap: 16px }
+.plan-panel .lg-select, .plan-panel .lg-select select { width: 100%; min-width: 0; text-overflow: ellipsis }
+.focus-face { position: relative; justify-items: center; align-content: center; gap: 20px; overflow: hidden }
+.focus-face h2,.plan-panel h2,.focus-stats h2 { font-size: var(--heading-size); text-wrap: balance; overflow-wrap: anywhere }
+.focus-face h2 { text-align: center }
+.focus-face .lg-segmented { --lg-tab-width: clamp(84px,26vw,116px); --lg-tab-height: 44px }
+.focus-face .xz-field { width: min(100%,280px) }
+.focus-face::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: var(--mountains) center bottom / auto 53% no-repeat;
+  -webkit-mask-image: linear-gradient(transparent 50%,black); mask-image: linear-gradient(transparent 50%,black);
+  opacity: var(--mountain-opacity);
+}
+.focus-face>* { position: relative }
+.dial { width: min(92%,340px); display: grid; place-items: center; aspect-ratio: 1 }
+.dial>svg { width: 100%; height: auto; stroke: currentColor; stroke-width: 1.4; fill: none; stroke-linecap: round }
+.dial-label { position: absolute; text-align: center; display: grid; justify-items: center; gap: 6px; font-size: .875rem }
+.dial-label [role=timer] { font-size: clamp(3.125rem,8vw,4.625rem); letter-spacing: -.055em; font-weight: 450; line-height: 1.1 }
+.dial-label span:last-child { color: var(--muted); letter-spacing: .12em }
+.focus-buttons,.session-row,.focus-stats { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+.focus-buttons { justify-content: center }
+.focus-buttons button { min-height: 48px }
+.focus-buttons .start-focus { min-width: 180px }
+.session-row { flex-wrap: nowrap }
+.session-row strong { flex: 1; font-weight: 550; font-size: .9375rem }
+.focus-stats .xz-chart { width: 100% }
+.focus-stats .xz-chart svg { height: 5.5rem }
+.focus-stats>span { margin-inline-start: auto }
+@media (max-width: 840px) {
+  .focus-layout { grid-template-columns: minmax(0,1fr) }
+  .focus-options { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .dial { width: min(88%,280px,34vh) }
+  .focus-face { gap: 14px }
+  .focus-buttons button { padding-inline: 14px }
+}
+@media (max-width: 720px) {
+  .cover-tools { padding: 14px 14px 14px 0 }
+  .cover-tools .lg-button { padding-inline: 12px; gap: 6px }
+  .focus-options { grid-template-columns: minmax(0,1fr) }
+  .focus-page { padding-top: 6px; gap: 12px }
+  .focus-face { padding-inline: 10px }
+  .plan-panel { gap: 12px }
+  .focus-stats>span { margin-inline-start: 0 }
+}
+@media (max-width: 365px) {
+  .cover-tools { padding-right: 10px }
+  .cover-tools .lg-button { font-size: .8125rem; padding-inline: 10px; gap: 4px }
+  .focus-buttons { gap: 7px }
+  .focus-buttons button { padding-inline: 12px }
+  .dial-label [role=timer] { font-size: 2.6rem }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .focus-face::before { display: none }
+}

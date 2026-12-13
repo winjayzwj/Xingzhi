@@ -1,0 +1,4 @@
+node_modules/
+*.js.deps
+!/package.json
+!/package-lock.json
