@@ -54,7 +54,7 @@ Android 沿用应用 ID `com.winjay.xingzhi`。下方命令生成适用于 ARM64
 
 含更新入口的 Android 构建可在「我的 → 检查更新」手动查询最新版本。应用按 Android 构建号判断是否有更新，确认后才会交给浏览器下载。检查更新不上传本地习惯、打卡或备份。原有不带入口的客户端需要先手动安装一次新版。
 
-[版本管理后台](https://xiaoxiguan.winjayzwj.workers.dev/) 独立部署在 Cloudflare。推送代码不会发布 APK。构建、签名核对、私有草稿、发布与撤回见 [updates/README.md](updates/README.md)。
+[版本中心](https://releases.winjayzwj.workers.dev/) 独立部署在 Cloudflare。可为每个应用配置 GitHub 仓库、导入 Release 并单独发布或撤回。推送代码不会自动发布 APK。接入其他应用、构建与签名核对见 [updates/README.md](updates/README.md)。
 
 ## 开发与验证
 

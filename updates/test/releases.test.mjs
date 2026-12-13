@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { axml, zip } from './fixture.mjs';
@@ -11,13 +11,17 @@ const origin = 'https://xiaoxiguan.example.org';
 const hash = b => createHash('sha256').update(b).digest('hex');
 const apkPath = new URL('../../build/app/outputs/flutter-apk/app-release.apk', import.meta.url);
 const key = randomBytes(32).toString('hex');
-async function client(t) {
-  const mf = new Miniflare(convertV4MiniflareOptions({
-    modules:true, scriptPath:'dist/worker.mjs',
+function options({scriptPath='dist/worker.mjs',outboundService}={}) {
+  return convertV4MiniflareOptions({
+    modules:true, script:readFileSync(scriptPath,'utf8'), cf:false,
+    outboundService,
     compatibilityDate:'2026-06-01', compatibilityFlags:['nodejs_compat'],
     bindings:{ ADMIN_KEY_HASH:hash(key) },
     durableObjects:{RELEASES:{className:'ReleaseStore',useSQLite:true}},
-  }));
+  });
+}
+async function client(t, config) {
+  const mf = new Miniflare(options(config));
   t.after(() => mf.dispose());
   let cookie;
   const send = async (url,method='GET',value,admin=true,extras={})=>{
@@ -30,14 +34,29 @@ async function client(t) {
     if (r.headers.has('set-cookie') && !cookie) cookie=r.headers.get('set-cookie').split(';')[0];
     return r;
   };
-  const admin = async (path,method,value,status=200,extra) => {
-    const r = await send('/api/admin/'+path,method,value,true,extra);
+  const revisions = new Map();
+  const admin = async (path,method='GET',value,status=200,extra) => {
+    const slug = /^apps\/([^/]+)/.exec(path)?.[1];
+    const headers = slug && method!=='GET' && revisions.has(slug)
+      ? {'X-App-Revision':revisions.get(slug),...extra} : extra;
+    const r = await send('/api/admin/'+path,method,value,true,headers);
     const obj = await r.json();
     assert.equal(r.status,status,JSON.stringify(obj));
+    if (r.ok) {
+      for (const app of obj.apps ?? (obj.app ? [obj.app] : [])) {
+        assert.ok(app.revision,app.slug+' needs an app revision');
+        revisions.set(app.slug,app.revision);
+      }
+      if (method==='DELETE' && path==='apps/'+slug) revisions.delete(slug);
+    }
     return obj;
   };
-  const latest = async()=> (await (await send('/api/android/latest','GET',undefined,false)).json()).release;
-  return {send,admin,latest};
+  const latest = async slug=>{
+    const response=await send(slug ? '/api/apps/'+slug+'/latest' : '/api/android/latest','GET',undefined,false);
+    assert.equal(response.status,200);
+    return (await response.json()).release;
+  };
+  return {send,admin,latest,upgrade:()=>mf.setOptions(options())};
 }
 
 test('admin requires a scoped session, same-origin mutations and logout revocation',async t=>{
@@ -112,4 +131,282 @@ test('release build survives streaming, full reads and range resumption across S
     assert.deepEqual(Buffer.from(await r.arrayBuffer()),file.subarray(start,end));
   }
   assert.equal((await send(row.downloadUrl,'GET',undefined,true,{Range:'bytes=33-1'})).status,416);
+});
+
+const initial = {version:'1.0.0',versionCode:1,notes:'首个版本'};
+const reader = {slug:'reader',name:'阅读',platform:'android',packageName:'com.example.reader',repo:'demo/Reader'};
+const defaultApp = 'xiaoxiguan';
+const scoped = slug => 'apps/' + slug + '/releases';
+
+async function expectFile(response, expected) {
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('etag'),'"'+hash(expected)+'"');
+  assert.equal(Number(response.headers.get('content-length')),expected.length);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),expected);
+}
+
+test('apps keep repo settings, enforce immutable identities and only allow safe deletion',async t=>{
+  const {admin,send} = await client(t);
+  await admin('apps','GET',undefined,401);
+  await admin('login','POST',{key});
+  const base = (await admin('apps')).apps.find(a=>a.slug===defaultApp);
+  assert.equal(base.packageName,'com.winjay.xingzhi');
+  await admin('apps/'+defaultApp,'DELETE',undefined,409);
+  await admin('apps/'+defaultApp,'PUT',{...base,packageName:reader.packageName},409);
+  for (const invalid of [
+    {slug:'9test'}, {slug:'../example'}, {slug:'Abc'}, {slug:'a'}, {slug:'s'.repeat(41)},
+    {name:''}, {name:{trim:1}}, {platform:'unknown'}, {packageName:''}, {packageName:{trim:1}},
+    {repo:'https://other.example/owner/repo'},
+  ]) await admin('apps','POST',{...reader,...invalid},400);
+  const {app} = await admin('apps','POST',{...reader,repo:'https://github.com/'+reader.repo},201);
+  assert.equal(app.repo,reader.repo);
+  assert.equal(app.latestUrl,origin+'/api/apps/reader/latest');
+  await admin('apps','POST',reader,409);
+  await admin('apps/reader','PUT',{...reader,platform:'ios'},409);
+  await admin('apps/reader','PUT',{...reader,slug:'new-slug'},409);
+  const edited = {...reader,name:'小读',packageName:'com.example.books',repo:'acme/Book'};
+  await admin('apps/reader','PUT',edited);
+  const saved=(await admin('apps')).apps.find(a=>a.slug==='reader');
+  for (const [k,v] of Object.entries(edited)) assert.equal(saved[k],v,k);
+  await admin('apps/reader','DELETE');
+  await admin(scoped('reader'),'GET',undefined,404);
+  assert.equal((await send(app.latestUrl,'GET',undefined,false)).status,404);
+  assert.deepEqual((await admin('apps')).apps.map(a=>a.slug),[defaultApp]);
+});
+
+test('scoped writes and GitHub reads reject stale pages after recreating an app or changing its repo',async t=>{
+  const requests=[];
+  const {admin,send,latest} = await client(t,{outboundService:async request=>{
+    requests.push(request.url);
+    return Response.json([]);
+  }});
+  await admin('login','POST',{key});
+  const path='apps/reader', builds=scoped('reader');
+  const original=(await admin('apps','POST',reader,201)).app;
+  assert.equal((await send('/api/admin/'+builds,'POST',initial)).status,409);
+  await admin(path,'DELETE');
+  const recreated=(await admin('apps','POST',reader,201)).app;
+  assert.notEqual(recreated.revision,original.revision);
+  const stale = [original,recreated].map(app=>({'X-App-Revision':app.revision}));
+  const checkStale = async (headers,repo)=>{
+    await admin(path+'/github','POST',{token:'local-test'},409,headers);
+    await admin(path+'/import','POST',{repo,releaseId:1,assetId:2},409,headers);
+    await admin(path,'PUT',reader,409,headers);
+    await admin(path,'DELETE',undefined,409,headers);
+    await admin(builds,'POST',initial,409,headers);
+  };
+  await checkStale(stale[0],recreated.repo);
+  const edited=(await admin(path,'PUT',{...reader,repo:'demo/Books'})).app;
+  assert.notEqual(edited.revision,recreated.revision);
+  await checkStale(stale[1],edited.repo);
+  assert.deepEqual(requests,[]);
+  assert.deepEqual(await admin(builds),{app:edited,releases:[]});
+  const {release} = await admin(builds,'POST',initial,201);
+  const draft=builds+'/'+release.id, apk=zip(axml({pkg:reader.packageName}));
+  for (const headers of stale) {
+    await admin(draft+'/apk','PUT',apk,409,headers);
+    await admin(draft,'DELETE',undefined,409,headers);
+  }
+  await admin(draft+'/apk','PUT',apk);
+  for (const headers of stale) await admin(draft+'/publish','POST',{currentId:null},409,headers);
+  assert.equal(await latest('reader'),null);
+  await admin(draft+'/publish','POST',{currentId:null});
+  for (const headers of stale) await admin(draft+'/withdraw','POST',{currentId:release.id},409,headers);
+  assert.equal((await latest('reader')).id,release.id);
+});
+
+test('Android apps isolate identical build numbers, uploads, permissions and active releases',async t=>{
+  const {admin,send,latest} = await client(t);
+  await admin('login','POST',{key});
+  await admin('apps','POST',reader,201);
+  const a = scoped(defaultApp), b = scoped('reader');
+  await admin(a);
+  const first = (await admin('releases','POST',initial,201)).release;
+  const second = (await admin(b,'POST',initial,201)).release;
+  const x = a+'/'+first.id, y = b+'/'+second.id;
+  const xApk = zip(axml()), yApk = zip(axml({pkg:reader.packageName}));
+  await admin(a,'POST',initial,409);
+  await admin(b,'POST',initial,409);
+  await admin('apps/reader','DELETE',undefined,409);
+  for (const [path,file] of [[x,yApk],[y,xApk]]) {
+    await admin(path+'/apk','PUT',file,422);
+  }
+  await admin(b+'/'+first.id+'/apk','PUT',yApk,404);
+  await admin('releases/'+second.id,'DELETE',undefined,404);
+  const original=(await admin(x+'/apk','PUT',xApk)).release;
+  const custom=(await admin(y+'/apk','PUT',yApk)).release;
+  assert.equal(original.downloadUrl,origin+'/api/apps/'+defaultApp+'/download/'+first.id);
+  assert.equal(custom.downloadUrl,origin+'/api/apps/reader/download/'+second.id);
+  await admin('apps/reader','PUT',{...reader,packageName:'com.example.altered'},409);
+  await admin('apps/reader','PUT',{...reader,repo:'acme/Books',name:'新阅读'});
+  assert.equal(await latest('reader'),null);
+  await admin(x+'/publish','POST',{currentId:null});
+  await admin(y+'/publish','POST',{currentId:null});
+  assert.equal((await latest()).id,first.id);
+  assert.equal((await latest(defaultApp)).id,first.id);
+  assert.equal((await latest('reader')).id,second.id);
+  for (const path of ['/api/android/download/'+second.id,'/api/apps/reader/download/'+first.id]) {
+    for (const loggedIn of [false,true]) {
+      assert.equal((await send(path,'GET',undefined,loggedIn)).status,404);
+    }
+  }
+  await admin(a+'/'+second.id+'/withdraw','POST',{currentId:first.id},404);
+  await admin(b+'/'+first.id+'/publish','POST',{currentId:second.id},404);
+  await admin(y+'/withdraw','POST',{currentId:first.id},409);
+  const response = await send(custom.downloadUrl,'GET',undefined,false);
+  assert.equal(response.headers.get('content-disposition'),
+    `attachment; filename="reader-${initial.version}-${initial.versionCode}.apk"`);
+  await expectFile(response,yApk);
+  await admin(y+'/withdraw','POST',{currentId:second.id});
+  assert.equal(await latest('reader'),null);
+  assert.equal((await send(custom.downloadUrl,'GET',undefined,false)).status,404);
+  await expectFile(await send(original.downloadUrl,'GET',undefined,false),xApk);
+  assert.deepEqual((await admin(a)).releases.map(r=>r.id),[first.id]);
+  assert.deepEqual((await admin(b)).releases.map(r=>r.id),[second.id]);
+  await admin(y+'/publish','POST',{currentId:null});
+  await admin(x+'/withdraw','POST',{currentId:first.id});
+  assert.equal(await latest(),null);
+  assert.equal((await latest('reader')).id,second.id);
+});
+
+test('GitHub imports only the selected APK as a private draft and rejects stale, duplicate or corrupt imports',async t=>{
+  const apk = zip(axml({pkg:reader.packageName,code:7,name:'1.2.3'}));
+  const bad = zip(axml({pkg:reader.packageName,code:8,name:'1.2.4'}));
+  const upstream = {id:42,draft:false,tag_name:'v1.2.3',body:' 改进阅读体验 ',assets:[
+    {id:10,name:'other.apk',size:bad.length,digest:'sha256:'+hash(apk)},
+    {id:11,name:'arm64.apk',size:apk.length,digest:'sha256:'+hash(apk)},
+  ]};
+  const token='local-mock-token', calls=[];
+  const base='https://api.github.com/repos/'+reader.repo+'/releases';
+  const cdn='https://release-assets.githubusercontent.com/test/arm64.apk';
+  const {admin,latest,send} = await client(t,{outboundService:async request=>{
+    calls.push([request.url,request.headers.get('authorization')]);
+    switch (request.url) {
+      case base+'?per_page=20&page=1': return Response.json([upstream]);
+      case base+'/42': return Response.json(upstream);
+      case base+'/assets/10': return new Response(bad);
+      case base+'/assets/11': return Response.redirect(cdn,302);
+      case cdn: return new Response(apk);
+      default: return new Response(null,{status:404});
+    }
+  }});
+  await admin('login','POST',{key});
+  await admin('apps','POST',reader,201);
+  const [row]=(await admin('apps/reader/github','POST',{token})).releases;
+  assert.deepEqual(row.assets.map(a=>a.name),['other.apk','arm64.apk']);
+  const selected = {repo:reader.repo,token,releaseId:row.id,assetId:row.assets[1].id};
+  const path='apps/reader/import';
+  await admin('apps/reader','PUT',{...reader,repo:'demo/Books'});
+  await admin(path,'POST',selected,409);
+  assert.equal(calls.length,1);
+  await admin('apps/reader','PUT',reader);
+  const {release}=await admin(path,'POST',selected,201);
+  assert.deepEqual(calls.slice(1),[
+    [base+'/42','Bearer '+token],[base+'/assets/11','Bearer '+token],[cdn,null],
+  ]);
+  assert.equal(release.version,'1.2.3');
+  assert.equal(release.versionCode,7);
+  assert.equal(release.notes,upstream.body.trim());
+  assert.equal(release.sha256,hash(apk));
+  assert.equal(release.size,apk.length);
+  assert.equal(release.status,'draft');
+  assert.equal(await latest('reader'),null);
+  assert.equal((await send(release.downloadUrl,'GET',undefined,false)).status,404);
+  await admin(path,'POST',selected,409);
+  await admin(path,'POST',{...selected,assetId:row.assets[0].id},422);
+  assert.deepEqual((await admin(scoped('reader'))).releases,[release]);
+  await expectFile(await send(release.downloadUrl),apk);
+});
+
+test('public GitHub selections skip Worker API calls and import only the configured repo asset',async t=>{
+  const apk=zip(axml({pkg:reader.packageName,code:7,name:'1.2.3'}));
+  const download='https://github.com/demo/Reader/releases/download/v1.2.3/app.apk';
+  const cdn='https://release-assets.githubusercontent.com/test/app.apk';
+  const requests=[];
+  const {admin,latest,send}=await client(t,{outboundService:async request=>{
+    requests.push([request.url,request.headers.get('authorization')]);
+    if (request.url===download) return Response.redirect(cdn,302);
+    if (request.url===cdn) return new Response(apk);
+    return new Response(null,{status:404});
+  }});
+  await admin('login','POST',{key});
+  await admin('apps','POST',reader,201);
+  const result=await admin('apps/reader/github','POST',{viaBrowser:true});
+  assert.deepEqual(result,{repo:reader.repo});
+  assert.deepEqual(requests,[]);
+
+  const publicAsset={tag:'v1.2.3',name:'app.apk',size:apk.length,digest:'sha256:'+hash(apk),notes:'阅读体验优化'};
+  const selected={repo:result.repo,releaseId:42,assetId:11,publicAsset};
+  const path='apps/reader/import';
+  await admin(path,'POST',{...selected,token:'local-test'},400);
+  await admin(path,'POST',{...selected,repo:'demo/Other'},409);
+  assert.deepEqual(requests,[]);
+  await admin(path,'POST',{...selected,publicAsset:{...publicAsset,digest:'sha256:'+'0'.repeat(64)}},422);
+  assert.deepEqual((await admin(scoped('reader'))).releases,[]);
+  requests.length=0;
+  const {release}=await admin(path,'POST',selected,201);
+  assert.deepEqual(requests,[[download,null],[cdn,null]]);
+  assert.equal(release.status,'draft');
+  assert.equal(release.version,'1.2.3');
+  assert.equal(release.versionCode,7);
+  assert.equal(release.notes,publicAsset.notes);
+  assert.equal(release.sha256,hash(apk));
+  assert.equal(await latest('reader'),null);
+  await expectFile(await send(release.downloadUrl),apk);
+});
+
+test('external distributions publish only HTTPS links without APKs',async t=>{
+  const {admin,latest,send} = await client(t);
+  await admin('login','POST',{key});
+  const platforms = ['ios','macos','windows','linux','web','other'];
+  for (const platform of platforms) {
+    const slug = 'reader-'+platform, path=scoped(slug);
+    await admin('apps','POST',{slug,name:'阅读 '+platform,platform},201);
+    if (platform==='ios') {
+      for (const externalUrl of [undefined,'javascript:alert(1)','http://example.org','/relative','//example.org']) {
+        await admin(path,'POST',{...initial,externalUrl},400);
+      }
+    }
+    const externalUrl = 'https://downloads.example.org/'+platform+'/1.0.0';
+    const {release} = await admin(path,'POST',{...initial,externalUrl},201);
+    assert.equal(release.size,0);
+    assert.equal(release.downloadUrl,externalUrl);
+    await admin(path+'/'+release.id+'/apk','PUT',zip(axml()),400);
+    assert.equal(await latest(slug),null);
+    await admin(path+'/'+release.id+'/publish','POST',{currentId:null});
+    assert.equal((await latest(slug)).downloadUrl,externalUrl);
+    assert.equal((await send('/api/apps/'+slug+'/download/'+release.id,'GET',undefined,false)).status,404);
+  }
+  assert.equal(await latest(),null);
+});
+
+// V1_WORKER must point to a previously built, standalone single-app bundle.
+// Replace only the script, keeping Miniflare's running namespace and SQLite.
+test('upgrade preserves single-app drafts, bytes, release IDs and legacy Android routes',
+  {skip:!process.env.V1_WORKER && 'Set V1_WORKER to the v1 worker bundle'},async t=>{
+  const {admin,send,latest,upgrade} = await client(t,{scriptPath:process.env.V1_WORKER});
+  await admin('login','POST',{key});
+  await admin('apps','GET',undefined,404);
+  const draft=(await admin('releases','POST',initial,201)).release;
+  const file=zip(axml());
+  const before=(await admin('releases/'+draft.id+'/apk','PUT',file)).release;
+  await upgrade();
+  const path = scoped(defaultApp);
+  await admin(path);
+  const [after] = (await admin('releases')).releases;
+  for (const k of ['id','version','versionCode','notes','status','createdAt','size','sha256','downloadUrl']) {
+    assert.equal(after[k],before[k],k);
+  }
+  assert.equal(await latest(),null);
+  assert.equal((await send(before.downloadUrl,'GET',undefined,false)).status,404);
+  await expectFile(await send(before.downloadUrl),file);
+  await admin('apps','POST',reader,201);
+  await admin(scoped('reader'),'POST',initial,201);
+  await admin(path+'/'+draft.id+'/publish','POST',{currentId:null});
+  await upgrade();
+  assert.equal((await latest()).downloadUrl,before.downloadUrl);
+  assert.equal((await latest(defaultApp)).id,draft.id);
+  assert.equal((await admin('releases')).releases.length,1);
+  assert.equal((await admin(scoped('reader'))).releases.length,1);
+  await expectFile(await send(before.downloadUrl,'GET',undefined,false),file);
 });
