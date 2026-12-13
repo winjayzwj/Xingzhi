@@ -2,24 +2,24 @@
 
 [部署与发版手册](DEPLOYMENT.md) · [GitHub 正式版分发](DEPLOYMENT.md#github-backup) · [发版验收](DEPLOYMENT.md#verify) · [客户端接入](DEPLOYMENT.md#client) · [Cloudflare 部署](DEPLOYMENT.md#cloudflare)
 
-[管理后台](https://releases.winjayzwj.workers.dev/) 使用独立管理员密钥登录。同一管理员管理全部应用。每个应用有自己的 GitHub 仓库、更新接口、构建号和线上版本。登录无需提供 Cloudflare 或 GitHub 凭据。
+[管理后台](https://releases.winjayzwj.workers.dev/) 使用独立管理员密钥登录，无需提供 Cloudflare 或 GitHub 凭据。「我的应用」中每款应用只列一次，名称旁显示应用图标和各平台标志。选中「意构加速」后，即可在 macOS 和 Windows 之间切换，分别管理版本。
 
-## 接入另一个应用
+## 接入应用或添加平台
 
-1. 在「我的应用」中点「添加应用」，填写名称、平台和唯一标识。标识为 2–40 位小写字母、数字和短横线，以字母开头，不能以短横线结尾。创建后标识和平台固定。同一个产品发布到多个平台时，为每个平台分别建立应用，例如 `reader-android` 和 `reader-ios`。
-2. Android 需要填写实际包名。其他平台可选。GitHub 仓库支持 `owner/repo` 和完整的 `https://github.com/owner/repo`，可在「应用设置」中修改或留空。多个应用可以共用同一仓库。只能删除没有版本的非默认应用。
-3. 点「更新接口」可查看当前应用的公开地址。将它接入对应客户端。按 `versionCode` 判断有无新版本，只允许可信的 HTTPS 下载地址，向用户展示更新说明并在确认后打开。服务端不主动推送通知。
+1. 新产品点「添加应用」。已有应用要支持更多平台，先选中它，再点「添加平台」。每个平台使用独立的唯一标识，例如 `reader-android` 和 `reader-ios`。标识为 2–40 位小写字母、数字和短横线，以字母开头，不能以短横线结尾。创建后标识和平台固定。
+2. Android 必须填写实际包名，其他平台选填。添加平台时可沿用当前仓库、改填其他仓库或留空。支持 `owner/repo` 和完整的 `https://github.com/owner/repo`。在「应用设置」改名会同步到所有平台，包名和仓库只影响当前平台。只能删除没有版本的非默认平台。
+3. 切换到目标平台，点「更新接口」获取该平台的公开地址并接入对应客户端。按 `versionCode` 判断有无新版本，只允许可信的 HTTPS 下载地址，向用户展示更新说明并在确认后打开。服务端不主动推送通知。
 4. Android 支持上传 APK。iOS、macOS、Windows、Linux、Web 和其他平台使用 HTTPS 安装包、商店或发布页链接。发布后链接会公开，请勿放入凭据或限时私密地址。撤回不会删除第三方托管的文件，也不会操作应用商店。
 
 ## 自动拉取和手动拉取
 
-选中应用后，在仓库名旁点「拉取更新」。关联公开仓库后默认每小时自动检查，在「应用设置」可单独关闭。关闭后仍可手动拉取。上次检查时间及结果随应用切换。
+选中应用和平台后，在仓库名旁点「拉取更新」。关联公开仓库后默认每小时自动检查，在「应用设置」可按平台单独关闭。关闭后仍可手动拉取。上次检查时间及结果随平台切换。
 
 服务只把匹配平台的正式版保存为草稿，保留现有线上版本。没有新版时不会重复创建。私有仓库、预发布、多套候选安装包请用下方手动导入。
 
 ## 从 GitHub 导入
 
-- 选择应用后点「从 GitHub 导入 → 读取版本」。公开仓库默认由浏览器直接访问 [GitHub REST API](https://docs.github.com/en/rest/using-the-rest-api/using-cors-and-jsonp-to-make-cross-origin-requests)。如果网络不通或匿名请求被限流，可改用只读令牌或手动新建版本。
+- 选择应用和平台后点「从 GitHub 导入 → 读取版本」。公开仓库默认由浏览器直接访问 [GitHub REST API](https://docs.github.com/en/rest/using-the-rest-api/using-cors-and-jsonp-to-make-cross-origin-requests)。如果网络不通或匿名请求被限流，可改用只读令牌或手动新建版本。
 - 私有仓库临时填写仅有目标仓库 Contents 读取权限的细粒度令牌，参见 [GitHub Releases 接口](https://docs.github.com/en/rest/releases/releases)。填写后，由 Worker 代为查询和导入。服务端不保存令牌，关闭弹窗后清空。后台不会写入 GitHub。
 - 列表最多展示 20 个非草稿 Release，可能包括预发布版本。Android 选择具体 APK 后，后台从清单读取包名和两个版本字段，核对附件大小及 GitHub 提供的 SHA-256，再保存为私有草稿。其他平台会预填 Release 页面地址和说明，保存前请核对公开链接与构建号。
 - 导入不会自动发布。发布前核对文件、更新说明和下载权限。私有仓库的说明也可能随发布公开，原仓库的访问限制不会自动应用到导入的 APK。
@@ -50,16 +50,16 @@ shasum -a 256 "$apk"
 3. 只上传签名脚本生成的 `SmallHabits-1.0.6-7-arm64.apk`。Gradle 输出的 `app-release.apk` 是调试签名的中间文件。按[发版手册](DEPLOYMENT.md#build)核对签名链、包名、版本号、构建号和 ARM64 架构，在测试机验证覆盖安装和数据保留。
 4. 登录后台，点「新建版本」，填写应用版本、构建号和更新说明。可以先保存草稿再上传，单个 APK 最大 64 MiB。服务端解析 APK 清单，检查当前应用的包名（小习惯为 `com.winjay.xingzhi`）和两个版本字段，计算整个文件的 SHA-256。请在详情里核对本地文件摘要。后台没有替你验证 APK 签名证书或安装资格。
 5. 草稿仅管理员可下载，已上传的构建不可覆盖。填错可删除草稿后重建。点「发布」并确认才对外开放下载。新版本上线后，上一版自动归档，之前的公开链接停止提供安装包。
-6. 「撤回」只会暂停当前应用在版本中心的分发，GitHub 需另行撤回。归档版本可「恢复发布」。Android 只向构建号较低的设备提示更新。若要修复已经装上问题版本的设备，应重新构建一个更高构建号的修复版。
+6. 「撤回」只会暂停当前平台在版本中心的分发，GitHub 需另行撤回。归档版本可「恢复发布」。Android 只向构建号较低的设备提示更新。若要修复已经装上问题版本的设备，应重新构建一个更高构建号的修复版。
 
 ## 接口与存储
 
-- 公开接口 `GET /api/apps/{slug}/latest` 只返回该应用当前发布的版本。小习惯的[通用地址](https://releases.winjayzwj.workers.dev/api/apps/xiaoxiguan/latest)和旧客户端读取同一份数据。Android 下载地址为 `/api/apps/{slug}/download/{id}`。其他平台的 `downloadUrl` 指向管理员填写的外部链接，`size` 为 0，`sha256` 为 null。
+- 公开接口 `GET /api/apps/{slug}/latest` 只返回该标识对应平台的线上版本。小习惯的[通用地址](https://releases.winjayzwj.workers.dev/api/apps/xiaoxiguan/latest)和旧客户端读取同一份数据。Android 下载地址为 `/api/apps/{slug}/download/{id}`。其他平台的 `downloadUrl` 指向管理员填写的外部链接，`size` 为 0，`sha256` 为 null。
 - 小习惯查询 Cloudflare 时，从 1.0.2 起优先使用 [Pages 只读接口](https://xingzhi-releases-winjayzwj.pages.dev/api/apps/xiaoxiguan/latest)。它和 Workers 读取同一份版本数据，部署配置与验收见[操作手册](DEPLOYMENT.md#cloudflare)。
 - 为小习惯保留的 [GET /api/android/latest](https://xiaoxiguan.winjayzwj.workers.dev/api/android/latest) 在没有线上版本时返回 `{"release":null}`。有版本时返回版本号、构建号、更新说明、字节数、SHA-256、发布时间和同源下载链接。
 - 下载接口 `GET /api/android/download/{id}` 支持 HEAD 和单段 Range。小习惯 1.0.6 起在应用内下载并核对 SHA-256、包名、版本及签名。首次可能需要授权当前安装来源，安装时按系统提示确认。
 - 管理 API 只接受登录会话。写请求校验同源 Origin 和自定义请求头。会话最长 12 小时，退出后立即失效。发布或撤回时会核对操作开始时的线上版本 ID，拒绝过时请求。
-- Worker 使用一个 SQLite Durable Object 记录版本、登录会话和每块 1 MiB 的安装包。还在上传或没有通过检查的文件不对外开放。每个应用最多只有一个版本可处于线上状态，切换通过本地事务完成。归档安装包占用存储以便回滚，当前不自动清理。请保留独立的构建归档并留意 [Cloudflare 存储与请求限额](https://developers.cloudflare.com/durable-objects/platform/limits/)。
+- Worker 使用一个 SQLite Durable Object 记录版本、登录会话和每块 1 MiB 的安装包。还在上传或没有通过检查的文件不对外开放。同一应用的每个平台最多只有一个线上版本，切换通过本地事务完成。归档安装包占用存储以便回滚，当前不自动清理。请保留独立的构建归档并留意 [Cloudflare 存储与请求限额](https://developers.cloudflare.com/durable-objects/platform/limits/)。
 
 ## 本地开发和部署
 

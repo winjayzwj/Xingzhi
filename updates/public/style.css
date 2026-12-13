@@ -25,7 +25,7 @@ h1, h2 { font-weight: 600; line-height: 1.28; }
 h1 { font-size: clamp(1.7rem, 4vw, 2rem); letter-spacing: -.035em; }
 h2 { font-size: var(--title); letter-spacing: -.02em; }
 p { color: var(--muted); overflow-wrap: anywhere; }
-svg:not(.sky-art,.mark,.symbols) {
+svg:not(.sky-art,.mark,.symbols,.platform-mark) {
   flex: none; width: 1.16rem; height: 1.16rem; fill: none; stroke: currentColor;
   stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
 }
@@ -104,30 +104,47 @@ nav { position: sticky; top: 1.2rem; align-self: start; }
 nav h2 { font-size: var(--sm); color: var(--muted); font-weight: 500; margin: .65rem .8rem .9rem; }
 #apps { max-height: calc(100vh - 13rem); overflow-y: auto; padding: .3rem; margin: -.3rem; }
 #apps button {
+  scroll-margin: .4rem;
   width: 100%; text-align: start; justify-content: start; gap: .8rem; padding: .8rem;
   white-space: normal; overflow-wrap: anywhere; color: var(--ink); border-radius: 1rem; font-size: var(--text);
 }
 #apps button + button { margin-top: .3rem; }
 #apps small { font-size: var(--sm); display: block; color: var(--muted); font-weight: 400; }
+.product-name { min-width: 0; line-height: 1.4; }
+.platform-marks { display: flex; gap: .38rem; margin-top: .27rem; flex-wrap: wrap; }
+.platform-mark { display: block; width: 1.24rem; height: 1.24rem; flex: none; }
+.platform-marks .platform-mark { width: 1.08rem; height: 1.08rem; }
 #apps button:hover, #add:hover { background: #edf3fc; }
-#apps button[aria-current] { color: var(--deep); background: #e3eeff; }
+#apps button[aria-current] { color: var(--deep); background: #e1edff; }
 .app-icon {
-  display: grid; place-items: center; flex: none; height: 2.6rem; width: 2.6rem;
-  border-radius: .85rem; background: white; color: #4077cd; font-size: var(--title); font-weight: 600;
-  box-shadow: 0 2px 8px #2953800f, inset 0 0 0 1px #7794b619;
+  display: grid; place-items: center; flex: none; height: 3rem; width: 3rem;
+  border-radius: .83rem; background: white;
+  box-shadow: 0 3px 8px #25497512, inset 0 0 0 1px #7794b621;
 }
+.app-icon img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
+.app-icon.yg { background: transparent; box-shadow: none; }
+.app-icon.yg img { transform: scale(1.23); filter: drop-shadow(0 2px 3px #25497516); }
+.app-icon .platform-mark { width: 68%; height: 68%; }
 #add { width: 100%; margin-top: .9rem; border: 1px dashed #bccee6; min-height: 2.9rem; border-radius: .9rem; }
-#switcher { display: none; }
 #desk-error { grid-column: -2 / -1; }
-.heading { margin-bottom: 1.25rem; }
+.heading { align-items: flex-start; margin-bottom: 1.25rem; }
+.heading .actions { flex: none; }
 .heading .secondary { background: white; border: 1px solid #dfe6ef; }
 .heading .secondary:hover { background: #fafdff; border-color: #bed1eb; }
 .identity { min-width: 0; }
 #app-name { overflow-wrap: anywhere; }
-#app-name span {
-  display: inline-block; vertical-align: middle; font-size: var(--sm); color: var(--muted); background: #eaf0f8;
-  padding: .2rem .6rem; border-radius: .6rem; margin-left: .7rem; font-weight: 500; letter-spacing: normal;
+.channel-bar, #platforms {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .2rem;
 }
+.channel-bar { margin-block: .88rem .6rem; gap: .55rem; }
+#platforms { padding: .23rem; border-radius: .92rem; background: #e8eef7; }
+#platforms button { padding-inline: .86rem; color: #465771; border-radius: .7rem; }
+#platforms button:hover { background: #ffffff7a; }
+#platforms [aria-pressed=true] { color: var(--ink); background: white; box-shadow: 0 2px 5px #253a6117, 0 0 0 1px #1d3a7008; }
+#platforms [aria-pressed=true]:hover { background: white; }
+#add-platform { gap: .28rem; padding-inline: .55rem; color: var(--muted); }
+#add-platform:hover { background: #e3eeff; color: var(--deep); }
+#desk[aria-busy=true] { cursor: progress; }
 .meta { display: flex; align-items: center; flex-wrap: wrap; column-gap: 1.25rem; }
 .meta :is(a,button) { color: var(--muted); white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .meta :is(a,button):hover { color: var(--deep); }
@@ -169,6 +186,7 @@ nav h2 { font-size: var(--sm); color: var(--muted); font-weight: 500; margin: .6
   bottom: 7%; right: 29%; filter: drop-shadow(0 12px 8px #3b5b8a25);
 }
 .scene svg.feature { height: 70%; bottom: 14%; transform: rotate(-6deg); }
+.scene #yg { object-position: center; }
 .spotlight {
   min-height: 14rem; display: flex; align-items: center;
   border: 1px solid #d7e6fa; border-radius: 1.5rem;
@@ -301,9 +319,11 @@ dd button { margin-inline-start: .3rem; vertical-align: middle; }
 }
 @media (max-width: 65rem) {
   #desk { display: block; padding-top: 1.25rem; }
-  nav { position: static; display: flex; gap: 1rem; align-items: center; margin-bottom: 1.5rem; }
-  nav h2, #apps { display: none; }
-  #switcher { display: block; width: auto; max-width: 32rem; flex: auto; border-color: #dae2ee; }
+  nav { position: static; display: flex; gap: .85rem; align-items: center; margin-bottom: 1.5rem; }
+  nav h2 { display: none; }
+  #apps { display: flex; gap: .5rem; overflow: auto; max-height: none; padding: .45rem; margin: -.45rem; }
+  #apps button { width: auto; flex: none; max-width: min(17rem, 100%); padding: .62rem .95rem; gap: .65rem; }
+  #apps button + button { margin-top: 0; }
   #add { width: auto; flex: none; margin-top: 0; padding-inline: 1rem; }
 }
 @media (max-width: 45rem) {
@@ -311,6 +331,14 @@ dd button { margin-inline-start: .3rem; vertical-align: middle; }
   .heading { margin-bottom: 1.15rem; flex-direction: column; align-items: stretch; gap: .65rem; }
   .heading .actions > * { flex: 1 1 auto; padding-inline: .55rem; }
   nav { margin-bottom: 1.1rem; justify-content: space-between; }
+  #apps button { font-size: var(--sm); padding: .5rem .7rem; gap: .55rem; border-radius: .9rem; }
+  .app-icon { width: 2.5rem; height: 2.5rem; border-radius: .72rem; }
+  .platform-marks { gap: .25rem; margin-top: .15rem; }
+  .platform-marks .platform-mark { width: 1rem; height: 1rem; }
+  #add { min-width: 3rem; min-height: 3rem; padding: 0; }
+  #add span { display: none; }
+  .heading .identity > .meta:first-child { justify-content: space-between; }
+  .channel-bar { margin-block: .5rem; }
   .meta { margin-top: 0; }
   .intro { width: 70%; }
   .spotlight { padding: 1.25rem; min-height: 12rem; }
@@ -327,6 +355,8 @@ dd button { margin-inline-start: .3rem; vertical-align: middle; }
   .history { margin-top: 1rem; }
 }
 @media (max-width: 31rem) {
+  #platforms button { padding-inline: .72rem; }
+  #add-platform { min-width: 3rem; min-height: 3rem; }
   .brand { font-size: var(--title); gap: .35rem; }
   .brand .mark { width: 2.25rem; height: 2.25rem; }
   header .actions { gap: .85rem; }
@@ -350,7 +380,13 @@ dd button { margin-inline-start: .3rem; vertical-align: middle; }
   .heading .actions { gap: .45rem; }
   .heading .actions > * { padding-inline: .45rem; }
   .meta { column-gap: .7rem; }
-  #add { padding-inline: .6rem; }
+  #apps { gap: .15rem; }
+  #apps button { padding-inline: .43rem; gap: .4rem; }
+  .app-icon { width: 2.25rem; height: 2.25rem; }
+  #platforms button { padding-inline: .55rem; gap: .36rem; }
+  .channel-bar { gap: .25rem; }
+  #add-platform { padding-inline: .2rem; gap: .1rem; }
+  #add-platform svg { width: 1rem; }
   tbody tr { padding-inline: 1rem; }
   td:nth-child(4)::before, td:nth-child(5)::before { content: none; }
   .tools { flex-wrap: wrap; gap: .65rem; }

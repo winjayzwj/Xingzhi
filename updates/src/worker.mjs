@@ -82,10 +82,11 @@ function cookie(token) {
 const DEFAULT_APP = 'xiaoxiguan';
 const platforms = ['android','ios','macos','windows','linux','web','other'];
 const publicPath = slug => '/api/apps/' + slug;
+const nameKey = name => name.normalize('NFC').toLowerCase();
 function appInfo(app, origin) {
-  const {slug, name, platform, packageName, repo} = app;
+  const {productId, slug, name, platform, packageName, repo} = app;
   const sync = app.syncResult ? JSON.parse(app.syncResult) : null;
-  return {slug, name, platform, packageName, repo, revision:app.uid,
+  return {productId, slug, name, platform, packageName, repo, revision:app.uid,
     autoSync:!!(repo && app.autoSync), sync, latestUrl:origin + publicPath(slug) + '/latest'};
 }
 function newerVersion(next, last) {
@@ -133,6 +134,29 @@ export class ReleaseStore extends DurableObject {
         this.db.exec('ALTER TABLE apps ADD COLUMN syncedKey TEXT');
       });
     }
+    if (!this.one("SELECT 1 FROM pragma_table_info('apps') WHERE name='productId'")) {
+      ctx.storage.transactionSync(()=>this.groupProducts());
+    }
+  }
+
+  groupProducts() {
+    this.db.exec("ALTER TABLE apps ADD COLUMN productId TEXT NOT NULL DEFAULT ''");
+    const groups = new Map();
+    for (const app of this.db.exec('SELECT slug,name,platform,repo FROM apps ORDER BY rowid')) {
+      const key = app.repo ? JSON.stringify([nameKey(app.name),app.repo.toLowerCase()]) : app.slug;
+      if (!groups.has(key)) groups.set(key,[]);
+      groups.get(key).push(app);
+    }
+    for (const apps of groups.values()) {
+      // Two existing records for one platform make the entire match ambiguous.
+      const distinct = new Set(apps.map(a=>a.platform)).size === apps.length;
+      const productId = crypto.randomUUID();
+      for (const app of apps) {
+        this.db.exec('UPDATE apps SET productId=?,name=? WHERE slug=?',
+          distinct ? productId : crypto.randomUUID(),distinct ? apps[0].name : app.name,app.slug);
+      }
+    }
+    this.db.exec('CREATE UNIQUE INDEX one_platform_per_product ON apps(productId,platform)');
   }
 
   initialize() {
@@ -156,6 +180,26 @@ export class ReleaseStore extends DurableObject {
     return app;
   }
 
+  productForNewApp({productId, name, repo, platform}) {
+    let product;
+    if (productId !== undefined) {
+      check(typeof productId === 'string' && productId.length === 36,400,'应用分组标识无效');
+      product = this.one('SELECT productId,name FROM apps WHERE productId=? LIMIT 1',productId);
+      check(product,404,'找不到要添加平台的应用');
+      check(nameKey(product.name) === nameKey(name),409,'应用名称已变更，请刷新后重试');
+    } else if (repo) {
+      const matches = this.db.exec('SELECT DISTINCT productId,name FROM apps WHERE repo=? COLLATE NOCASE',repo)
+        .toArray().filter(a=>nameKey(a.name) === nameKey(name));
+      if (matches.length === 1) product = matches[0];
+    }
+    if (product) {
+      if (!this.one('SELECT 1 FROM apps WHERE productId=? AND platform=?',product.productId,platform)) return product;
+      // Old clients could create several independent apps for the same platform.
+      check(productId === undefined,409,'此应用已添加该平台');
+    }
+    return {productId:crypto.randomUUID(),name};
+  }
+
   saveApp(input, existing) {
     const {slug,platform} = input;
     const name = typeof input.name === 'string' ? input.name.trim() : '';
@@ -171,16 +215,26 @@ export class ReleaseStore extends DurableObject {
       /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/.test(packageName)),400,'请填写有效的 Android 包名');
     if (existing) {
       check(slug === existing.slug && platform === existing.platform,409,'应用标识和平台不能修改');
+      check(input.productId === undefined || input.productId === existing.productId,409,'不能更改所属应用');
       if (existing.packageName !== packageName) {
         check(slug !== DEFAULT_APP && !this.one('SELECT 1 FROM builds WHERE slug=? AND size>0',slug),409,'此应用已绑定安装包，不能修改包名');
       }
       const reset = existing.repo !== repo || existing.packageName !== packageName;
-      this.db.exec('UPDATE apps SET name=?,packageName=?,repo=?,uid=?,autoSync=?,syncResult=?,syncedKey=? WHERE slug=?',
-        name,packageName,repo,crypto.randomUUID(),autoSync,reset ? null : existing.syncResult,reset ? null : existing.syncedKey,slug);
+      this.ctx.storage.transactionSync(()=>{
+        if (name !== existing.name) {
+          const siblings = this.db.exec('SELECT slug FROM apps WHERE productId=? AND slug<>?',existing.productId,slug).toArray();
+          for (const sibling of siblings) {
+            this.db.exec('UPDATE apps SET name=?,uid=? WHERE slug=?',name,crypto.randomUUID(),sibling.slug);
+          }
+        }
+        this.db.exec('UPDATE apps SET name=?,packageName=?,repo=?,uid=?,autoSync=?,syncResult=?,syncedKey=? WHERE slug=?',
+          name,packageName,repo,crypto.randomUUID(),autoSync,reset ? null : existing.syncResult,reset ? null : existing.syncedKey,slug);
+      });
     } else {
       check(!this.one('SELECT 1 FROM apps WHERE slug=?',slug),409,'应用标识已存在');
-      this.db.exec('INSERT INTO apps(slug,name,platform,packageName,repo,uid,autoSync) VALUES (?,?,?,?,?,?,?)',
-        slug,name,platform,packageName,repo,crypto.randomUUID(),autoSync);
+      const product = this.productForNewApp({productId:input.productId,name,repo,platform});
+      this.db.exec('INSERT INTO apps(productId,slug,name,platform,packageName,repo,uid,autoSync) VALUES (?,?,?,?,?,?,?,?)',
+        product.productId,slug,product.name,platform,packageName,repo,crypto.randomUUID(),autoSync);
     }
     return this.app(slug);
   }

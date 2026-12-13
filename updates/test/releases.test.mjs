@@ -178,6 +178,91 @@ test('apps keep repo settings, enforce immutable identities and only allow safe 
   assert.deepEqual((await admin('apps')).apps.map(a=>a.slug),[defaultApp]);
 });
 
+test('upgrading groups only unambiguous platforms and preserves existing endpoints, revisions and sync history',async t=>{
+  const {admin,send,latest,upgrade}=await client(t,{scriptPath:'test/ungrouped.mjs'});
+  const rows=[
+    ['yg-mac','YG-VPN','macos','demo/YG-VPN'],
+    ['yg-win','yg-vpn','windows','Demo/yg-vpn'],
+    ['other','YG-VPN','linux','demo/other'],
+    ['other-name','Other','ios','demo/YG-VPN'],
+    ['local-mac','本地','macos',''],
+    ['local-win','本地','windows',''],
+    ['fork-a','阅读','ios','demo/Reader'],
+    ['fork-b','阅读','ios','demo/Reader'],
+    ['fork-c','阅读','linux','demo/Reader'],
+  ];
+  assert.equal((await send('/seed','POST',rows)).status,200);
+  await upgrade();
+  await admin('login','POST',{key});
+  const {apps}=await admin('apps');
+  assert.deepEqual(apps.map(a=>a.slug),rows.map(row=>row[0]));
+  assert.equal(apps[0].productId,apps[1].productId);
+  assert.equal(apps[1].name,apps[0].name);
+  assert.equal(new Set(apps.map(a=>a.productId)).size,rows.length-1);
+  for (const app of apps) {
+    assert.match(app.productId,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+    assert.equal(app.revision,'uid-'+app.slug);
+    assert.equal(app.latestUrl,origin+'/api/apps/'+app.slug+'/latest');
+    assert.equal(app.sync.status,'current');
+  }
+  assert.equal((await latest('yg-mac')).id,'active-id');
+  assert.equal(await latest('yg-win'),null);
+  await upgrade();
+  assert.deepEqual((await admin('apps')).apps,apps);
+});
+
+test('implicit grouping requires one product match while explicit joins validate identity and platform',async t=>{
+  const {admin}=await client(t);
+  await admin('login','POST',{key});
+  const add=async (data,status=201)=>(await admin('apps','POST',data,status)).app;
+  const {productId}=await add(reader);
+  const desktop={name:reader.name,slug:'desktop',platform:'macos',repo:'DEMO/reader'};
+  assert.equal((await add(desktop)).productId,productId);
+  const ios={name:reader.name,slug:'phone',platform:'ios',repo:'demo/iOS',productId};
+  await add({...ios,productId:null},400);
+  await add({...ios,productId:crypto.randomUUID()},404);
+  await add({...ios,name:'旧名称'},409);
+  assert.equal((await add(ios)).productId,productId);
+  await add({...ios,slug:'repeat'},409);
+  const fork=await add({...reader,slug:'fork'});
+  assert.notEqual(fork.productId,productId);
+  const linux=await add({...desktop,slug:'linux',platform:'linux'});
+  assert(![productId,fork.productId].includes(linux.productId));
+  await admin('apps/reader','PUT',{...reader,productId:fork.productId},409);
+  await admin('apps/phone','DELETE');
+  const local=await add({...ios,repo:''});
+  assert.equal(local.productId,productId);
+  assert.equal(local.autoSync,false);
+  await admin('apps/fork','DELETE');
+  await add({...ios,slug:'obsolete',productId:fork.productId},404);
+});
+
+test('concurrent joins and renames cannot duplicate a platform or overwrite a sibling with stale settings',async t=>{
+  const {admin,send}=await client(t);
+  await admin('login','POST',{key});
+  const {app:base}=await admin('apps','POST',reader,201);
+  const ios={platform:'ios',name:reader.name,repo:'demo/iOS',productId:base.productId};
+  const joins=await Promise.all(['phone-a','phone-b'].map(slug=>send('/api/admin/apps','POST',{...ios,slug})));
+  assert.deepEqual(joins.map(r=>r.status).sort(),[201,409]);
+  const {app:phone}=await joins.find(r=>r.ok).json();
+  const results=await Promise.all([base,phone].map(app=>send('/api/admin/apps/'+app.slug,'PUT',
+    {...app,name:'renamed-'+app.slug},true,{'X-App-Revision':app.revision})));
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+  const {app:winner}=await results.find(r=>r.ok).json();
+  const apps=(await admin('apps')).apps.filter(a=>a.productId===base.productId);
+  assert.equal(apps.length,2);
+  assert.notEqual(apps[0].revision,apps[1].revision);
+  for (const [i,old] of [base,phone].entries()) {
+    assert.notEqual(apps[i].revision,old.revision);
+    assert.deepEqual(apps[i],{...old,name:winner.name,revision:apps[i].revision});
+    await admin('apps/'+old.slug,'DELETE',undefined,409,{'X-App-Revision':old.revision});
+  }
+  await admin('apps/reader','PUT',{...apps[0],repo:'demo/Mobile',autoSync:false});
+  assert.deepEqual((await admin(scoped(phone.slug))).app,apps[1]);
+  await admin('apps/reader','DELETE');
+  assert.deepEqual((await admin(scoped(phone.slug))).app,apps[1]);
+});
+
 test('scoped writes and GitHub reads reject stale pages after recreating an app or changing its repo',async t=>{
   const requests=[];
   const {admin,send,latest} = await client(t,{outboundService:async request=>{
@@ -530,6 +615,35 @@ test('cron pulls each enabled repository independently and assigns a missing ext
   assert.equal((await admin(syncPath,'POST',{})).sync.status,'empty');
   assert(calls.at(-1).startsWith(releaseApi(reader.repo)+'?'));
   await admin('apps/local/sync','POST',{},400);
+});
+
+test('platforms in one product sync, publish and retain their own active versions across renames',async t=>{
+  const product={name:'YG-VPN',repo:'demo/YG-VPN'};
+  const {admin,scheduled,latest}=await client(t,{outboundService:async req=>Response.json(
+    req.url.startsWith(releaseApi(product.repo)+'?')
+      ? [githubRow('macos-v1.0.14'),githubRow('windows-v1.0.13',null,44)] : []
+  )});
+  await admin('login','POST',{key});
+  const endpoints=['macos','windows'];
+  for (const platform of endpoints) await admin('apps','POST',{...product,slug:'yg-'+platform,platform},201);
+  await scheduled();
+  const mac=(await admin(scoped('yg-macos'))).app;
+  const win=(await admin(scoped('yg-windows'))).app;
+  assert.equal(mac.productId,win.productId);
+  for (const app of [mac,win]) {
+    const path=scoped(app.slug);
+    const {releases:[draft]}=await admin(path);
+    assert.equal(app.sync.status,'imported');
+    assert.equal(draft.version,app===mac?'1.0.14':'1.0.13');
+    assert.equal(draft.versionCode,1);
+    assert.equal(await latest(app.slug),null);
+    await admin(path+'/'+draft.id+'/publish','POST',{currentId:null});
+    await admin('apps/'+app.slug,'DELETE',undefined,409);
+  }
+  await admin('apps/'+mac.slug,'PUT',{...mac,name:'新版',repo:'demo/Another',autoSync:false});
+  assert.deepEqual((await admin(scoped(win.slug))).app.sync,win.sync);
+  assert.equal((await latest(mac.slug)).version,'1.0.14');
+  assert.equal((await latest(win.slug)).version,'1.0.13');
 });
 
 test('scheduled Android pulls work without an admin cookie and cannot reuse a previous repository',async t=>{

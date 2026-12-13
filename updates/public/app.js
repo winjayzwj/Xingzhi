@@ -9,6 +9,10 @@ const pulling = new Set();
 const requested = { 'X-Requested-With': 'SmallHabits' };
 const labels = { draft: '草稿', active: '已上线', archived: '已归档' };
 const platforms = { android: 'Android', ios: 'iOS', macos: 'macOS', windows: 'Windows', linux: 'Linux', web: 'Web', other: '其他' };
+const lastPlatform = new Map();
+const product = a => a.productId || a.slug;
+const members = () => apps.filter(a => product(a) === product(app));
+const targetName = () => app.name + ' · ' + platforms[app.platform];
 const android = () => app.platform === 'android';
 const endpoint = suffix => 'apps/' + encodeURIComponent(app.slug) + suffix;
 let releases = [], active, editing, toastTimeout;
@@ -39,13 +43,20 @@ function button(label, click, symbol, release) {
   return b;
 }
 
+function artwork(group) {
+  if (group.some(a => a.slug === 'xiaoxiguan')) return $('#panda');
+  if (group.some(a => a.repo?.toLowerCase() === 'winjayzwj/yg-vpn' ||
+      ['yg-vpn-macos', 'yg-vpn-windows'].includes(a.slug))) return $('#yg');
+  return $('svg.feature');
+}
+
 function show(view) {
   for (const panel of [login, desk, outage, $('#pending')]) panel.hidden = panel !== view;
   $('#mast').hidden = view !== desk;
   (view === desk ? $('.spotlight') : $('#login .sky')).append($('.scene'));
-  document.title = (view === desk ? app.name : view === login ? '登录' : '管理') + ' · 版本中心';
-  $('#panda').hidden = view !== desk || app.slug !== 'xiaoxiguan';
-  $('svg.feature').toggleAttribute('hidden', !$('#panda').hidden);
+  document.title = (view === desk ? targetName() : view === login ? '登录' : '管理') + ' · 版本中心';
+  const feature = artwork(view === desk ? members() : []);
+  for (const node of document.querySelectorAll('.scene .feature')) node.toggleAttribute('hidden', node !== feature);
 }
 
 function notice(text) {
@@ -61,6 +72,8 @@ function error(scope, message = '') {
 function clearApp() {
   $('#toast').textContent = '';
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  settingsForm.dataset.product = '';
+  slug.defaultValue = '';
   settingsForm.reset();
   resetGithub();
   draft.reset();
@@ -71,8 +84,7 @@ function clearApp() {
   filter.value = '';
   $('tbody').replaceChildren();
   $('#quick').replaceChildren();
-  $('#apps').replaceChildren();
-  $('#switcher').replaceChildren();
+  $('#platforms').replaceChildren();
   $('#app-name').replaceChildren();
   $('#repo span').textContent = '';
   $('#sync-result').textContent = $('#sync-time').textContent = '';
@@ -90,6 +102,8 @@ function signOut(message) {
   mask(true);
   clearApp();
   apps = [];
+  $('#apps').replaceChildren();
+  lastPlatform.clear();
   app = undefined;
   show(login);
   error(auth, message);
@@ -138,28 +152,32 @@ async function refresh(slug = app?.slug, reloadApps = false) {
   controller?.abort();
   controller = new AbortController();
   const { signal } = controller;
-  const switching = app?.slug !== slug || !app || reloadApps;
-  if (switching) {
-    clearApp();
-    show($('#pending'));
-  }
+  const switching = app?.slug !== slug || !app;
+  if (switching && desk.hidden) show($('#pending'));
+  desk.setAttribute('aria-busy', 'true');
   desk.inert = $('#mast').inert = $('#refresh').disabled = true;
   try {
+    let catalogApps = apps;
     if (!apps.length || reloadApps) {
       const catalog = await api('apps', 'GET', undefined, signal);
       if (!catalog || signal.aborted) return;
       if (!catalog.apps?.length) throw new Error('未找到应用，请检查版本中心配置。');
-      apps = catalog.apps;
+      catalogApps = catalog.apps;
     }
-    const selected = apps.find(a => a.slug === slug) || apps.find(a => a.slug === 'xiaoxiguan') || apps[0];
+    const selected = catalogApps.find(a => a.slug === slug) || catalogApps.find(a => a.slug === 'xiaoxiguan') || catalogApps[0];
     const result = await api('apps/' + encodeURIComponent(selected.slug) + '/releases', 'GET', undefined, signal);
     if (!result || signal.aborted) return;
     if (!Array.isArray(result.releases) || result.app?.slug !== selected.slug ||
         typeof result.app.revision !== 'string' || !result.app.revision) throw new Error('无法读取应用配置和版本列表。');
-    if (!switching && app.revision !== result.app.revision) {
-      clearApp();
-      notice('应用配置已变更，请核对后重新操作。');
+    if (!reloadApps && selected.revision !== result.app.revision) {
+      await refresh(selected.slug, true);
+      return;
     }
+    if (switching || app.revision !== result.app.revision) {
+      clearApp();
+      if (!switching) notice('应用配置已变更，请核对后重新操作。');
+    }
+    apps = catalogApps;
     app = result.app;
     apps[apps.indexOf(selected)] = app;
     releases = result.releases.sort((a, b) => b.versionCode - a.versionCode);
@@ -179,7 +197,10 @@ async function refresh(slug = app?.slug, reloadApps = false) {
     if (desk.hidden) show(outage);
     error(desk.hidden ? outage : desk, err.message);
   } finally {
-    if (!signal.aborted) desk.inert = $('#mast').inert = $('#refresh').disabled = false;
+    if (!signal.aborted) {
+      desk.inert = $('#mast').inert = $('#refresh').disabled = false;
+      desk.removeAttribute('aria-busy');
+    }
   }
 }
 
@@ -191,7 +212,7 @@ function mask(masked) {
 
 $('#reveal').onclick = () => mask($('#secret').type === 'text');
 $('#retry').onclick = () => refresh(undefined, true);
-$('#refresh').onclick = () => refresh();
+$('#refresh').onclick = () => refresh(app.slug, true);
 $('#logout').onclick = async () => {
   try {
     await api('logout', 'POST', {});
@@ -220,25 +241,70 @@ const formatter = new Intl.DateTimeFormat('zh-CN', {
 });
 const stamp = date => formatter.format(new Date(date));
 
+function platformMark(key) {
+  const mark = icon('os-' + key);
+  mark.classList.add('platform-mark');
+  return mark;
+}
+
+async function choose(entry, event) {
+  if (entry.slug === app.slug) return;
+  const source = event.currentTarget.parentElement;
+  await refresh(entry.slug);
+  if (desk.hidden || desk.inert) return;
+  const next = source.querySelector('[aria-current], [aria-pressed=true]');
+  if (event.detail === 0) next?.focus({ preventScroll: true });
+  next?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
 function renderApps() {
-  $('#apps').replaceChildren();
-  $('#switcher').replaceChildren();
+  const groups = new Map(), names = new Set(), duplicates = new Set();
   for (const entry of apps) {
-    const link = button('', () => { if (entry.slug !== app.slug) refresh(entry.slug); });
-    const selected = entry.slug === app.slug;
-    if (selected) link.setAttribute('aria-current', 'page');
-    const image = entry.slug === 'xiaoxiguan' ? $('#panda').cloneNode() : el('span', Array.from(entry.name)[0]);
-    image.removeAttribute('id');
-    image.removeAttribute('hidden');
-    image.setAttribute('aria-hidden', 'true');
-    image.className = 'app-icon';
-    const name = el('span', entry.name);
-    name.append(el('small', platforms[entry.platform]));
-    link.append(image, name);
-    $('#apps').append(link);
-    $('#switcher').add(new Option(entry.name + ' · ' + platforms[entry.platform], entry.slug, false, selected));
+    const id = product(entry);
+    if (!groups.has(id)) {
+      if (names.has(entry.name)) duplicates.add(entry.name);
+      names.add(entry.name);
+      groups.set(id, []);
+    }
+    groups.get(id).push(entry);
   }
-  $('#app-name').replaceChildren(document.createTextNode(app.name), el('span', platforms[app.platform]));
+  lastPlatform.set(product(app), app.slug);
+  const links = [];
+  for (const [id, group] of groups) {
+    const entry = group.find(a => a.slug === lastPlatform.get(id)) || group[0];
+    const link = button('', event => choose(entry, event));
+    if (id === product(app)) link.setAttribute('aria-current', 'page');
+    const badge = el('span', '', 'app-icon');
+    const art = artwork(group);
+    if (art instanceof HTMLImageElement) {
+      const image = el('img');
+      image.src = art.src;
+      image.alt = '';
+      badge.classList.add(art.id);
+      badge.append(image);
+    } else badge.append(platformMark(group.length === 1 ? entry.platform : 'other'));
+    const name = el('span', entry.name, 'product-name');
+    if (duplicates.has(entry.name)) name.append(el('small', group[0].slug));
+    link.title = group.map(a => platforms[a.platform]).join('、');
+    link.setAttribute('aria-label', name.textContent + ' · ' + link.title);
+    if (art instanceof HTMLImageElement || group.length > 1) {
+      const marks = el('span', '', 'platform-marks');
+      for (const a of group) marks.append(platformMark(a.platform));
+      name.append(marks);
+    }
+    link.append(badge, name);
+    links.push(link);
+  }
+  $('#apps').replaceChildren(...links);
+  const group = groups.get(product(app));
+  $('#app-name').textContent = app.name;
+  $('#platforms').replaceChildren(...group.map(entry => {
+    const toggle = button(platforms[entry.platform], event => choose(entry, event));
+    toggle.prepend(platformMark(entry.platform));
+    toggle.setAttribute('aria-pressed', String(entry.slug === app.slug));
+    return toggle;
+  }));
+  $('#add-platform').hidden = group.length >= Object.keys(platforms).length;
   $('#latest').href = app.latestUrl;
   $('#repo').hidden = $('#sync-summary').hidden = !app.repo;
   $('#no-repo').hidden = Boolean(app.repo);
@@ -251,7 +317,6 @@ function renderApps() {
   renderSync();
   $('#source').textContent = android() ? '安装包' : '来源';
 }
-$('#switcher').onchange = event => refresh(event.target.value);
 
 function renderSync() {
   const pending = pulling.has(app.revision);
@@ -303,35 +368,62 @@ pull.addEventListener('click', async () => {
   }
 });
 
-for (const [key, label] of Object.entries(platforms)) $('#platform').add(new Option(label, key));
-$('#platform').onchange = () => {
-  $('#package-hint').hidden = $('#package-name').required = $('#platform').value === 'android';
+const platform = $('#platform'), slug = $('#slug'), displayName = $('#display-name');
+function suggestSlug() {
+  const base = app.slug.replace(new RegExp('-' + app.platform + '$'), '');
+  for (let n = 1; ; n++) {
+    const suffix = '-' + platform.value + (n === 1 ? '' : '-' + n);
+    const value = base.slice(0, 40 - suffix.length).replace(/-+$/, '') + suffix;
+    if (!apps.some(a => a.slug === value)) return value;
+  }
+}
+platform.onchange = () => {
+  $('#package-hint').hidden = $('#package-name').required = platform.value === 'android';
+  if (settingsForm.dataset.product && (!slug.value || slug.value === slug.defaultValue)) {
+    slug.defaultValue = slug.value = suggestSlug();
+  }
 };
 
 repository.oninput = () => { $('#sync-option').hidden = !repository.value.trim(); };
 
-function openSettings(create) {
+function openSettings(create, addingPlatform = false) {
+  slug.defaultValue = '';
   settingsForm.reset();
   error(settings);
+  const group = members();
+  settingsForm.dataset.product = addingPlatform ? app.productId : '';
+  platform.replaceChildren(...Object.entries(platforms)
+    .filter(([key]) => !addingPlatform || !group.some(a => a.platform === key))
+    .map(([key, label]) => new Option(label, key)));
+  displayName.readOnly = addingPlatform;
+  $('#name-hint').hidden = create || group.length < 2;
+  if (addingPlatform) {
+    displayName.value = app.name;
+    repository.value = app.repo;
+  }
   if (!create) {
     for (const field of settingsForm.querySelectorAll('[name]')) field.value = app[field.name] || '';
   }
   autoSync.checked = create || !app.repo || app.autoSync !== false;
   repository.oninput();
-  $('#app-title').textContent = create ? '添加应用' : '应用设置';
+  $('#app-title').textContent = addingPlatform ? '添加平台' : create ? '添加应用' : '应用设置 · ' + platforms[app.platform];
   $('#settings-form [type=submit]').textContent = create ? '添加' : '保存';
-  $('#slug').readOnly = $('#platform').disabled = $('#slug-hint').hidden = !create;
+  slug.readOnly = platform.disabled = $('#slug-hint').hidden = !create;
+  $('#delete-app').textContent = group.length > 1 ? '删除平台' : '删除应用';
   $('#package-name').readOnly = !create && (app.slug === 'xiaoxiguan' || releases.some(r => r.size > 0));
   $('#delete-app').hidden = create || app.slug === 'xiaoxiguan' || releases.length > 0;
-  $('#platform').onchange();
+  platform.onchange();
   openDialog(settings);
+  if (addingPlatform && settings.open) platform.focus();
 }
 $('#settings-btn').onclick = () => openSettings(false);
 $('#add').onclick = () => openSettings(true);
+$('#add-platform').onclick = () => openSettings(true, true);
 settingsForm.onsubmit = async event => {
   event.preventDefault();
   const create = !$('#slug').readOnly;
   const data = Object.fromEntries([...settingsForm.querySelectorAll('[name]')].map(field => [field.name, field.value.trim()]));
+  if (settingsForm.dataset.product) data.productId = settingsForm.dataset.product;
   data.autoSync = Boolean(data.repo) && autoSync.checked;
   busy(settings, true);
   error(settings);
@@ -340,13 +432,14 @@ settingsForm.onsubmit = async event => {
     if (!result) return;
     settings.close();
     await refresh(result.app.slug, true);
-    notice(create ? '已添加应用' : '应用设置已保存');
+    notice(data.productId ? '已添加 ' + platforms[data.platform] : create ? '已添加应用' : '应用设置已保存');
   } catch (err) { error(settings, err.message); }
   finally { busy(settings, false); $('#platform').disabled = !create; }
 };
 $('#delete-app').onclick = () => {
-  $('#question').textContent = '删除「' + app.name + '」？';
-  $('#consequence').textContent = '将删除此应用的配置，原有更新接口将不可用。';
+  const remaining = members().find(a => a.slug !== app.slug);
+  $('#question').textContent = '删除「' + targetName() + '」？';
+  $('#consequence').textContent = remaining ? '仅删除这个平台的配置和更新接口，其他平台不受影响。' : '将删除此应用的配置，原有更新接口将不可用。';
   const proceed = $('#proceed');
   proceed.textContent = '确认删除';
   proceed.classList.add('danger');
@@ -357,8 +450,8 @@ $('#delete-app').onclick = () => {
       if (!await api(endpoint(''), 'DELETE', {})) return;
       confirm.close();
       settings.close();
-      await refresh(undefined, true);
-      notice('应用已删除');
+      await refresh(remaining?.slug || 'xiaoxiguan', true);
+      notice(remaining ? '平台已删除' : '应用已删除');
     } catch (err) { error(confirm, err.message); }
     finally { busy(confirm, false); }
   };
@@ -440,12 +533,12 @@ github.onclose = resetGithub;
 $('#from-github').onclick = () => {
   if (!ensureRepo()) return;
   resetGithub();
-  $('#github-repo').textContent = app.repo;
+  $('#github-repo').textContent = app.repo + ' · ' + platforms[app.platform];
   openDialog(github);
 };
 $('#change-token').onclick = () => {
   resetGithub();
-  $('#github-repo').textContent = app.repo;
+  $('#github-repo').textContent = app.repo + ' · ' + platforms[app.platform];
   $('#token').focus();
 };
 $('#release').onchange = () => {
@@ -586,7 +679,7 @@ function historyRows() {
 filter.oninput = historyRows;
 
 function showDetails(r) {
-  $('#name').textContent = '版本 ' + r.version;
+  $('#name').textContent = targetName() + ' · ' + r.version;
   $('#description').textContent = r.notes;
   const list = $('#detail dl');
   list.replaceChildren();
@@ -609,7 +702,7 @@ function ask(r, action) {
   const remove = action === '删除草稿', withdraw = action === '撤回';
   const proceed = $('#proceed');
   const currentId = active?.id ?? null;
-  $('#question').textContent = action + '「' + app.name + '」' + r.version + '（构建 ' + r.versionCode + '）？';
+  $('#question').textContent = action + '「' + targetName() + '」' + r.version + '（构建 ' + r.versionCode + '）？';
   $('#consequence').textContent = remove
     ? android() ? '草稿和已上传的安装包将永久删除。' : '将永久删除此版本的草稿。'
     : withdraw
@@ -649,7 +742,7 @@ function openEditor(release) {
   uploaded(0);
   $('#uploading').hidden = true;
   error(draft);
-  $('#editor-title').textContent = release ? '上传 ' + release.version + ' 安装包' : '新建版本';
+  $('#editor-title').textContent = release ? '上传 ' + release.version + ' 安装包' : '新建版本 · ' + platforms[app.platform];
   $('#fields').hidden = $('#optional').hidden = apk.required = Boolean(release);
   for (const field of $('#fields').querySelectorAll('input,textarea')) field.required = !release;
   $('#file-field').hidden = $('#external-url').required = !android();
