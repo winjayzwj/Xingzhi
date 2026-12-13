@@ -11,12 +11,18 @@ import '../domain/cycle.dart';
 import '../domain/models.dart';
 import 'common.dart';
 import 'habits.dart';
+import 'updates.dart';
 
 String _csv(HabitBackup data) => exportEventsCsv(data.habits, data.events);
 
 class ProfilePage extends StatefulWidget {
-  const ProfilePage({super.key, required this.state});
+  const ProfilePage({
+    super.key,
+    required this.state,
+    this.updates = const AndroidUpdates(),
+  });
   final AppState state;
+  final AndroidUpdates updates;
 
   @override
   State<ProfilePage> createState() => _ProfilePageState();
@@ -26,6 +32,40 @@ class _ProfilePageState extends State<ProfilePage> {
   final files = DataFileService();
   AppState get state => widget.state;
   bool busy = false;
+  bool checking = false;
+  late Future<InstalledVersion> version = widget.updates.installed();
+
+  Future<void> checkUpdate(InstalledVersion? installed) async {
+    if (checking) return;
+    setState(() => checking = true);
+    var opening = false;
+    try {
+      installed ??= await (version = widget.updates.installed());
+      if (!mounted) return;
+      final update = await widget.updates.latest(installed.code);
+      if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+      if (update == null) {
+        notice(context, '暂无可用更新');
+        return;
+      }
+      final size = (update.size / (1024 * 1024)).toStringAsFixed(1);
+      final accepted = await confirm(
+        context,
+        '发现新版本 ${update.version}',
+        '${update.notes}\n\n将在浏览器中下载 $size MB 的安装包。',
+        action: '前往下载',
+      );
+      if (!accepted || !mounted) return;
+      opening = true;
+      await widget.updates.openDownload(update);
+    } catch (_) {
+      if (mounted) {
+        notice(context, opening ? '暂时无法下载，请重新检查更新' : '检查更新失败，请稍后重试');
+      }
+    } finally {
+      if (mounted) setState(() => checking = false);
+    }
+  }
 
   Future<void> changeAppearance(Future<void> update) async {
     try {
@@ -134,7 +174,7 @@ class _ProfilePageState extends State<ProfilePage> {
   Widget row(
     IconData icon,
     String title,
-    VoidCallback tap, {
+    VoidCallback? tap, {
     String? subtitle,
   }) => ListTile(
     contentPadding: const EdgeInsets.symmetric(horizontal: 4),
@@ -302,6 +342,28 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
                 row(Icons.restore_rounded, '恢复备份', () => run(restore)),
               ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Panel(
+            padding: panelPadding,
+            child: FutureBuilder(
+              future: version,
+              builder: (_, snapshot) {
+                final local = snapshot.data;
+                final loading =
+                    snapshot.connectionState != ConnectionState.done;
+                return row(
+                  Icons.system_update_rounded,
+                  checking ? '正在检查更新…' : '检查更新',
+                  checking || loading ? null : () => checkUpdate(local),
+                  subtitle: local != null
+                      ? '当前版本 ${local.name} (${local.code})'
+                      : loading
+                      ? '正在读取版本…'
+                      : '未能读取版本，点按重试',
+                );
+              },
             ),
           ),
         ],

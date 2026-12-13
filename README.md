@@ -50,6 +50,12 @@ Android 正文与标题使用 Panda Round，分别为常规和中等字重。两
 
 Android 沿用应用 ID `com.winjay.xingzhi`。下方命令生成适用于 ARM64 手机的 `build/app/outputs/flutter-apk/app-release.apk`。当前工程使用本地调试密钥签名，仅用于内部安装测试。发布前需配置独立发布签名。
 
+### 版本更新
+
+含更新入口的 Android 构建可在「我的 → 检查更新」手动查询最新版本。应用按 Android 构建号判断是否有更新，确认后才会交给浏览器下载。检查更新不上传本地习惯、打卡或备份。原有不带入口的客户端需要先手动安装一次新版。
+
+[版本管理后台](https://xiaoxiguan.winjayzwj.workers.dev/) 独立部署在 Cloudflare。推送代码不会发布 APK。构建、签名核对、私有草稿、发布与撤回见 [updates/README.md](updates/README.md)。
+
 ## 开发与验证
 
 使用自带 Dart 3.13.2 或更新版本的 Flutter stable。Android 构建另需 JDK、Android SDK 和已接受的对应工具许可。iOS 构建需 Xcode 和项目使用的插件工具链。

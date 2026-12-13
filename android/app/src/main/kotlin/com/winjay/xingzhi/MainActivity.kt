@@ -14,6 +14,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.TimeZone
+import java.util.UUID
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
@@ -35,6 +36,25 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xingzhi/system")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getAppVersion" -> {
+                        try {
+                            result.success(appVersion())
+                        } catch (error: Exception) {
+                            result.error("version_unavailable", "无法获取当前版本", null)
+                        }
+                    }
+                    "openUpdateDownload" -> {
+                        try {
+                            // Accept only a canonical release ID, never an arbitrary URL or intent.
+                            val id = call.arguments as String
+                            require(UUID.fromString(id).toString() == id)
+                            val url = Uri.parse("https://xiaoxiguan.winjayzwj.workers.dev/api/android/download/$id")
+                            startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE))
+                            result.success(true)
+                        } catch (error: Exception) {
+                            result.error("browser_unavailable", "无法打开浏览器", null)
+                        }
+                    }
                     "getTimeZone" -> result.success(TimeZone.getDefault().id)
                     "canScheduleExactAlarms" -> result.success(canScheduleExactAlarms())
                     "requestExactAlarm" -> {
@@ -119,6 +139,17 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun appVersion(): Map<String, Any> {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            info.versionCode.toLong()
+        }
+        return mapOf("name" to checkNotNull(info.versionName), "code" to code)
     }
 
     @Suppress("DEPRECATION")

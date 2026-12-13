@@ -1,0 +1,20 @@
+{
+  "name": "xiaoxiguan-updates",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "dev": "wrangler dev --local",
+    "deploy": "wrangler deploy",
+    "predev": "npm run build",
+    "build": "node build.mjs",
+    "predeploy": "npm run build",
+    "pretest": "npm run build"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261208.1",
+    "wrangler": "4.173.1"
+  }
+}

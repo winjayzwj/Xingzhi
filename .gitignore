@@ -46,6 +46,10 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+.wrangler/
+.codex/
+.mcp.json
+.learnings/
 
 # Track only the two shared verification reports from local docs.
 !/docs/
