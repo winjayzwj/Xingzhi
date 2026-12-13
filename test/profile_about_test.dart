@@ -63,6 +63,12 @@ void main() {
         final tile = find.widgetWithText(ListTile, name);
         expect(tester.getSize(tile).height, height);
       }
+      final check = find.widgetWithText(ListTile, '检查更新');
+      final about = find.widgetWithText(ListTile, '关于小习惯');
+      expect(tester.widget<ListTile>(check).subtitle, isNull);
+      expect(tester.getSize(check).height, tester.getSize(about).height);
+      expect(tester.widget<Text>(find.text('检查更新')).style?.fontSize, 14);
+      expect(find.textContaining('当前版本'), findsNothing);
       await tester.tap(find.text('关于小习惯'));
       await tester.pumpAndSettle();
       expect(

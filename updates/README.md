@@ -1,6 +1,6 @@
 # 版本中心
 
-[部署与发版手册](DEPLOYMENT.md) · [发版验收](DEPLOYMENT.md#verify) · [客户端接入](DEPLOYMENT.md#client) · [Cloudflare 部署](DEPLOYMENT.md#cloudflare)
+[部署与发版手册](DEPLOYMENT.md) · [GitHub 备用分发](DEPLOYMENT.md#github-backup) · [发版验收](DEPLOYMENT.md#verify) · [客户端接入](DEPLOYMENT.md#client) · [Cloudflare 部署](DEPLOYMENT.md#cloudflare)
 
 [管理后台](https://releases.winjayzwj.workers.dev/) 使用独立管理员密钥登录。同一管理员管理全部应用。每个应用有自己的 GitHub 仓库、更新接口、构建号和线上版本。登录无需提供 Cloudflare 或 GitHub 凭据。
 
@@ -17,6 +17,12 @@
 - 私有仓库临时填写仅有目标仓库 Contents 读取权限的细粒度令牌，参见 [GitHub Releases 接口](https://docs.github.com/en/rest/releases/releases)。填写后，由 Worker 代为查询和导入。服务端不保存令牌，关闭弹窗后清空。后台不会写入 GitHub。
 - 列表最多展示 20 个非草稿 Release，可能包括预发布版本。Android 选择具体 APK 后，后台从清单读取包名和两个版本字段，核对附件大小及 GitHub 提供的 SHA-256，再保存为私有草稿。其他平台会预填 Release 页面地址和说明，保存前请核对公开链接与构建号。
 - 导入不会自动发布。发布前核对文件、更新说明和下载权限。私有仓库的说明也可能随发布公开，原仓库的访问限制不会自动应用到导入的 APK。
+
+## 小习惯的 GitHub 备用分发
+
+小习惯 Android 1.0.2 起先查询 Pages（4 秒），再尝试旧 Workers（3 秒）。仅当两者都因网络、超时、TLS 或 5xx 失败时，才查询 [winjayzwj/Xingzhi 最近 10 条 Release](https://api.github.com/repos/winjayzwj/Xingzhi/releases?per_page=10)（5 秒）。正常返回空版本会停止查询。GitHub 无合格版本时无法确认是否已是最新。后台更换仓库只影响导入，手机的备用仓库固定，其他应用需自行接入。
+
+只对获准公开的正式签名包启用备用分发。将同一份 APK 发布到后台和 GitHub 正式 Release，标签如 `android-v1.0.2-3`，附件名如 `SmallHabits-1.0.2-3-arm64.apk`。手机会选择符合文件名、大小、官方直链及 SHA-256 摘要规则的最高构建号。更新或撤回时要同步处理两端，详见[发布与校验](DEPLOYMENT.md#github-backup)和[撤回与修复](DEPLOYMENT.md#rollback)。
 
 ## 发布一次 Android 更新
 
@@ -35,7 +41,7 @@ shasum -a 256 "$apk"
 3. 将 Android SDK 的 build-tools 加入 PATH 后使用上面的校验命令。对照上一版的签名证书 SHA-256 指纹，检查包名、版本号、构建号、处理器架构。当前安装包面向 ARM64。先在测试设备验证保留数据的覆盖安装。
 4. 登录后台，点「新建版本」，填写应用版本、构建号和更新说明。可以先保存草稿再上传，单个 APK 最大 64 MiB。服务端解析 APK 清单，检查当前应用的包名（小习惯为 `com.winjay.xingzhi`）和两个版本字段，计算整个文件的 SHA-256。请在详情里核对本地文件摘要。后台没有替你验证 APK 签名证书或安装资格。
 5. 草稿仅管理员可下载，已上传的构建不可覆盖。填错可删除草稿后重建。点「发布」并确认才对外开放下载。新版本上线后，上一版自动归档，之前的公开链接停止提供安装包。
-6. 「撤回」只会暂停当前应用的更新通道。归档版本可「恢复发布」。Android 只向构建号较低的设备提示更新。若要修复已经装上问题版本的设备，应重新构建一个更高构建号的修复版。
+6. 「撤回」只会暂停当前应用在版本中心的分发，GitHub 需另行撤回。归档版本可「恢复发布」。Android 只向构建号较低的设备提示更新。若要修复已经装上问题版本的设备，应重新构建一个更高构建号的修复版。
 
 ## 接口与存储
 

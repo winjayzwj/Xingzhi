@@ -52,10 +52,13 @@ class _ProfilePageState extends State<ProfilePage> {
         return;
       }
       final size = (update.size / (1024 * 1024)).toStringAsFixed(1);
+      final source = update.source == UpdateSource.github
+          ? 'GitHub 备用渠道 · '
+          : '';
       final accepted = await confirm(
         context,
         '发现新版本 ${update.version}',
-        '${update.notes}\n\n将在浏览器中下载 $size MB 的安装包。',
+        '${update.notes}\n\n$source将在浏览器中下载 $size MB 的安装包。',
         action: '前往下载',
       );
       if (!accepted || !mounted) return;
@@ -64,6 +67,7 @@ class _ProfilePageState extends State<ProfilePage> {
     } catch (error) {
       if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
       notice(context, switch (error) {
+        GitHubReleaseMissing() => '更新服务暂不可用，GitHub 暂无可用版本',
         TimeoutException() || SocketException() => '无法连接更新服务，请检查网络后重试',
         _ => opening ? '暂时无法下载，请重新检查更新' : '检查更新失败，请稍后重试',
       });
@@ -424,11 +428,6 @@ class _ProfilePageState extends State<ProfilePage> {
                       Icons.system_update_rounded,
                       checking ? '正在检查更新…' : '检查更新',
                       checking || loading ? null : () => checkUpdate(local),
-                      subtitle: local != null
-                          ? '当前版本 ${local.name} (${local.code})'
-                          : loading
-                          ? '正在读取版本…'
-                          : '未能读取版本，点按重试',
                     ),
                     const Divider(height: 1, indent: 44),
                     row(

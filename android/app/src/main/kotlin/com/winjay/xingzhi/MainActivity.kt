@@ -43,6 +43,20 @@ class MainActivity : FlutterActivity() {
                             result.error("version_unavailable", "无法获取当前版本", null)
                         }
                     }
+                    "openGitHubDownload" -> {
+                        try {
+                            val version = requireNotNull(call.argument<String>("version"))
+                            val code = requireNotNull(call.argument<Int>("code"))
+                            require(version.length <= 32 && version.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")))
+                            require(code in 1..2100000000)
+                            val base = "https://github.com/winjayzwj/Xingzhi/releases/download"
+                            val url = Uri.parse("$base/android-v$version-$code/SmallHabits-$version-$code-arm64.apk")
+                            startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE))
+                            result.success(true)
+                        } catch (error: Exception) {
+                            result.error("browser_unavailable", "无法打开浏览器", null)
+                        }
+                    }
                     "openUpdateDownload" -> {
                         try {
                             // Accept only a canonical release ID, never an arbitrary URL or intent.
